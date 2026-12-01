@@ -75,6 +75,7 @@ const DEFAULT_PROPS = {
   glow: 0, glowColor: "",                      // neon glow (glowColor defaults to fill)
   textAnim: "none", wordRate: 0.15, direction: "auto", highlightColor: "#ffd166",
   strokeWidth: 0, strokeColor: "#000000", bgColor: "#000000", bgOpacity: 0,
+  bgShape: "lines",                            // lines = a pill per line · box = one box (the text box, else the block)
   boxW: 0, boxH: 0,                            // text box (px); 0 = hug content. Resize handles edit these.
   boxFit: false,                               // false = wrap at fixed fontSize; true = scale font to fit box
   vAlign: "middle",                            // top | middle | bottom — vertical align of the text block in the box
@@ -7208,6 +7209,7 @@ function renderInspector(lite) {
       ${row("Stroke col.", `<input type="color" data-k="strokeColor" value="${p.strokeColor}">`, "", "strokeColor")}
       ${row("Bg color", `<input type="color" data-k="bgColor" value="${p.bgColor}">`, "", "bgColor")}
       ${slider("bgOpacity", 0, 1, 0.05, p.bgOpacity)}
+      ${sel("Bg shape", "bgShape", ["lines", "box"], p.bgShape === "box" ? "box" : "lines")}
       ${slider("textShadow", 0, 40, 1, p.textShadow)}
       ${slider("glow", 0, 100, 1, p.glow)}
       ${row("Glow color", `<input type="color" data-k="glowColor" value="${p.glowColor || p.color}">
@@ -8565,6 +8567,12 @@ function loadFxWorklet(ctx) {
   return p;
 }
 const FX_WORKLET_TYPES = { limiter: "fablecut-limiter", gate: "fablecut-gate", pitch: "fablecut-pitch" };
+/** Does the open sequence's mix use an effect from fx-worklet.js (on a clip, track, bus or the master)? */
+function mixUsesFxWorklet() {
+  const uses = (list) => Array.isArray(list) && list.some((e) => e && e.on !== false && FX_WORKLET_TYPES[e.type]);
+  return uses(project.master?.fx) || (project.tracks || []).some((t) => uses(t.fx)) || (project.buses || []).some((x) => uses(x.fx)) ||
+    mediaClips().some((c) => uses(c.fx));
+}
 function normFx(list) {
   if (!Array.isArray(list) || !list.length) return undefined;
   const out = typeof FableCutFx !== "undefined" ? FableCutFx.normalizeFx(list) : list;
@@ -15972,18 +15980,38 @@ function drawText(c, p, local) {
   }
   const shadowBlur = (p.textShadow === 0 ? 0 : (+p.textShadow || 12)) * size / 100;
 
-  // background pill per line (static — anchors the animated words)
+  // text background (static — anchors the animated words)
   if (p.bgOpacity > 0) {
     ctx2d.fillStyle = hexToRgba(p.bgColor || "#000", clamp(p.bgOpacity, 0, 1));
     const padX = size * 0.4, padY = size * 0.18, r = size * 0.28;
-    rawLines.forEach((ln, i) => {
-      if (!ln.trim()) return;
-      const w = lineWidths[i];
-      const y = y0 + i * lh;
-      ctx2d.beginPath();
-      ctx2d.roundRect(lineCx(i) - w / 2 - padX, y - lh / 2 - padY + lh * 0.08, w + padX * 2, lh + padY * 2 - lh * 0.16, r);
-      ctx2d.fill();
-    });
+    const half = (lh + padY * 2 - lh * 0.16) / 2; // a lone pill's half height
+    ctx2d.beginPath();
+    if (p.bgShape === "box") {
+      // one box: the text box when there is one, else the whole block plus padding
+      if (useBox) ctx2d.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, Math.min(r, boxW / 2, boxH / 2));
+      else ctx2d.roundRect(-blockW / 2 - padX, y0 - half, blockW + padX * 2, (nLines - 1) * lh + half * 2, r);
+    } else {
+      // a pill per line; where neighbours would overlap they meet halfway instead,
+      // and the whole shape is filled once, so no strip is painted twice
+      const pills = rawLines.map((ln, i) => {
+        if (!ln.trim()) return null;
+        const w = lineWidths[i];
+        return { l: lineCx(i) - w / 2 - padX, r: lineCx(i) + w / 2 + padX, y: y0 + i * lh };
+      });
+      const meet = half * 2 >= lh;
+      pills.forEach((q, i) => {
+        if (!q) return;
+        const up = meet ? pills[i - 1] : null, down = meet ? pills[i + 1] : null;
+        const top = up ? q.y - lh / 2 : q.y - half;
+        const bot = down ? q.y + lh / 2 : q.y + half;
+        // a corner a neighbour covers is square, so stacked pills read as one shape
+        const tl = up && up.l <= q.l + 1 ? 0 : r, tr = up && up.r >= q.r - 1 ? 0 : r;
+        const bl = down && down.l <= q.l + 1 ? 0 : r, br = down && down.r >= q.r - 1 ? 0 : r;
+        const rr = (v) => Math.min(v, (bot - top) / 2, (q.r - q.l) / 2);
+        ctx2d.roundRect(q.l, top, q.r - q.l, bot - top, [rr(tl), rr(tr), rr(br), rr(bl)]);
+      });
+    }
+    ctx2d.fill();
   }
 
   const fillFor = (y) => {
@@ -17195,6 +17223,7 @@ function snapshotExportFrame() {
   } catch (e) { throw canvasTaintError(e); }
 }
 const JPEG_WORKER_SRC = `"use strict";
+self.postMessage({ ready: true });
 self.onmessage = async (e) => {
   const { id, bmp, quality, type } = e.data;
   try {
@@ -17211,46 +17240,63 @@ self.onmessage = async (e) => {
   }
 };
 `;
-function createJpegWorkers(n) {
+/* Frame encoders off the main thread. A worker gets frames only once it has
+   said it is running: one that never starts (its script didn't load, or a
+   debugger attached to the tab holds new workers at their first line) would
+   keep every frame sent to it, and the export, which takes the frames back in
+   order, would wait on it for good. Until a worker is ready, and when none is
+   left, frames are encoded here. A worker that fails, or keeps a frame past
+   answerMs, is dropped, and the frames it held fail the export with a reason. */
+const JPEG_ANSWER_MS = 60000;
+function createJpegWorkers(n, { answerMs = JPEG_ANSWER_MS } = {}) {
   if (typeof Worker !== "function" || typeof OffscreenCanvas !== "function") return null;
   let url;
   try { url = URL.createObjectURL(new Blob([JPEG_WORKER_SRC], { type: "text/javascript" })); }
   catch { return null; }
-  const workers = [];
+  const pool = [];
   try {
-    for (let i = 0; i < n; i++) workers.push(new Worker(url));
+    for (let i = 0; i < n; i++) pool.push({ w: new Worker(url), ready: false, dead: false, jobs: new Map() });
   } catch {
-    for (const w of workers) try { w.terminate(); } catch { }
+    for (const x of pool) try { x.w.terminate(); } catch { }
     URL.revokeObjectURL(url);
     return null;
   }
   URL.revokeObjectURL(url);
-  const pending = new Map();
   let nextId = 0, rr = 0;
-  for (const w of workers) {
-    w.onmessage = (e) => {
-      const rec = pending.get(e.data.id);
-      if (!rec) return;
-      pending.delete(e.data.id);
-      if (e.data.error) rec.reject(new Error(e.data.error));
-      else rec.resolve(e.data.buf);
+  const drop = (x, why) => {
+    if (x.dead) return;
+    x.dead = true;
+    try { x.w.terminate(); } catch { }
+    for (const job of x.jobs.values()) { clearTimeout(job.timer); job.reject(new Error(why)); }
+    x.jobs.clear();
+  };
+  for (const x of pool) {
+    x.w.onmessage = (e) => {
+      const d = e.data || {};
+      if (d.ready) { x.ready = true; return; }
+      const job = x.jobs.get(d.id);
+      if (!job) return;
+      x.jobs.delete(d.id);
+      clearTimeout(job.timer);
+      if (d.error) job.reject(new Error(d.error));
+      else job.resolve(d.buf);
     };
-    w.onerror = () => {};
+    x.w.onerror = (e) => drop(x, "a frame encoder stopped" + (e && e.message ? ": " + e.message : ""));
   }
   return {
     encode(bmp, quality, type) {
-      const id = nextId++;
-      const w = workers[rr++ % workers.length];
+      const live = pool.filter((x) => x.ready && !x.dead);
+      if (!live.length) return jpegFromBitmap(bmp, quality, type);
+      const x = live[rr++ % live.length], id = nextId++;
       return new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject });
-        try { w.postMessage({ id, bmp, quality, type }, [bmp]); }
-        catch (e) { pending.delete(id); reject(e); }
+        const timer = setTimeout(() => drop(x, `a frame encoder didn't answer in ${Math.round(answerMs / 1000)} s`), answerMs);
+        x.jobs.set(id, { resolve, reject, timer });
+        try { x.w.postMessage({ id, bmp, quality, type }, [bmp]); }
+        catch (e) { x.jobs.delete(id); clearTimeout(timer); reject(e); }
       });
     },
     terminate() {
-      for (const rec of pending.values()) rec.reject(new Error("cancelled"));
-      pending.clear();
-      for (const w of workers) try { w.terminate(); } catch { }
+      for (const x of pool) drop(x, "cancelled");
     },
   };
 }
@@ -17357,11 +17403,43 @@ function postFrames(url, body, signal) {
     xhr.send(body);
   });
 }
+/* An export's stall watchdog. A step that never finishes (a decoder, a frame
+   encoder, or the encoder behind the uploads that stopped answering) fails the
+   export with a reason instead of holding it where it is for good. Each step
+   that moves the export on calls moved(); guard(p) races p against the stall,
+   and p finishing counts as moving on. The limit grows with the export's
+   length, since a single step can scale with it: an in-browser encoder
+   encodes the whole sound track at the first upload. In a hidden tab it is
+   at least hiddenMs: after a few minutes there
+   the browser runs the export's timers about once a minute, so a healthy
+   export can go that long without moving. onStall(err) runs first, so
+   polling waits see the error too. */
+function exportWatchdog(seconds, onStall, { minMs = 60000, msPerSecond = 100, hiddenMs = 300000 } = {}) {
+  const limit = Math.max(minMs, seconds * msPerSecond);
+  let movedAt = performance.now(), fail = null;
+  const stalled = new Promise((_, rej) => { fail = rej; });
+  stalled.catch(() => { });
+  let timer = setInterval(() => {
+    const lim = typeof document !== "undefined" && document.hidden ? Math.max(limit, hiddenMs) : limit;
+    if (performance.now() - movedAt < lim) return;
+    clearInterval(timer); timer = 0;
+    const err = new Error(`the export stalled: nothing moved on for ${Math.round(lim / 1000)} s (a decoder or encoder stopped answering) — try it again`);
+    if (onStall) onStall(err);
+    fail(err);
+  }, Math.min(1000, limit / 4));
+  const moved = () => { movedAt = performance.now(); };
+  return {
+    moved,
+    guard(p) { return Promise.race([Promise.resolve(p).then((v) => { moved(); return v; }), stalled]); },
+    stop() { if (timer) clearInterval(timer); timer = 0; },
+  };
+}
 /* Sequential /frame POSTs, batched. Concurrent bodies can still race on ffmpeg
    stdin if they complete out of order, so the client starts each fetch only
    after the previous one settles; rendering runs ahead under backpressure.
-   JPEG Fast and WebCodecs Annex-B both concatenate on this path. */
-function createExportUploader(sessId, { batchItems, batchBytes, signal, getError, setError }) {
+   JPEG Fast and WebCodecs Annex-B both concatenate on this path.
+   onSent() runs after each POST the server took (the stall watchdog's moved). */
+function createExportUploader(sessId, { batchItems, batchBytes, signal, getError, setError, onSent }) {
   let batch = [];
   let packed = 0;
   let sentFirst = false;
@@ -17385,6 +17463,7 @@ function createExportUploader(sessId, { batchItems, batchBytes, signal, getError
       const err = getError();
       if (err) throw err;
       await postFrames("/api/export/frame?id=" + sessId, body, signal);
+      if (onSent) onSent();
     });
     uploadTail = p.catch((err) => {
       if (!getError()) setError(err);
@@ -17604,8 +17683,10 @@ function hardSeekVideo(el, mt, attempt = 0, shown = el._fcPresentedTime, signal 
   });
 }
 /** Play forward until a *presented* frame reaches mt. Pause afterwards unless
-    keepPlaying — a free-running element overruns while JPEG encode/HTTP stalls. */
-function playAdvanceVideo(el, mt, eps, rate, { keepPlaying } = {}) {
+    keepPlaying — a free-running element overruns while JPEG encode/HTTP stalls.
+    signal: the export's, kept for its callbacks: once that export has ended they
+    neither pause nor seek the player, which may be the next export's by then. */
+function playAdvanceVideo(el, mt, eps, rate, { keepPlaying } = {}, signal = exportSignal()) {
   return new Promise((res, rej) => {
     let settled = false;
     let rvfcId = null;
@@ -17613,6 +17694,7 @@ function playAdvanceVideo(el, mt, eps, rate, { keepPlaying } = {}) {
     if (el._fcPrevMuted == null) el._fcPrevMuted = el.muted;
     const wasPlaying = !el.paused;
     const slop = Math.min(eps, 0.002);
+    const ended = () => !!(signal && signal.aborted);
     const cleanup = () => {
       clearTimeout(tm);
       if (poll) { clearInterval(poll); poll = null; }
@@ -17620,9 +17702,13 @@ function playAdvanceVideo(el, mt, eps, rate, { keepPlaying } = {}) {
         try { el.cancelVideoFrameCallback(rvfcId); } catch { }
         rvfcId = null;
       }
-      if (!keepPlaying) {
+      if (!keepPlaying && !ended()) {
         try { el.pause(); } catch { }
       }
+    };
+    const reseek = () => {
+      if (ended()) rej(new Error("cancelled"));
+      else hardSeekVideo(el, mt, 0, undefined, signal).then(res, rej);
     };
     const finish = (presented) => {
       if (settled) return;
@@ -17637,7 +17723,7 @@ function playAdvanceVideo(el, mt, eps, rate, { keepPlaying } = {}) {
       const pictureOvershoot = presented > mt;
       if (pictureOvershoot
         || (pictureShort && Math.abs(el.currentTime - mt) > Math.max(eps * 2, 0.008)))
-        hardSeekVideo(el, mt).then(res, rej);
+        reseek();
       else res();
     };
     if (presentedClose(el, mt, slop) && el.readyState >= 2) {
@@ -17650,7 +17736,7 @@ function playAdvanceVideo(el, mt, eps, rate, { keepPlaying } = {}) {
       if (settled) return;
       settled = true;
       cleanup();
-      hardSeekVideo(el, mt).then(res, rej);
+      reseek();
     }, Math.min(3000, 400 + (remain * 1000) / Math.max(0.1, rate) * 2.5));
     const check = (mediaTime) => {
       // Presented frame only — currentTime finishes half a frame early and
@@ -17677,7 +17763,7 @@ function playAdvanceVideo(el, mt, eps, rate, { keepPlaying } = {}) {
         if (settled) return;
         settled = true;
         cleanup();
-        hardSeekVideo(el, mt).then(res, rej);
+        reseek();
       });
     }
   });
@@ -17821,13 +17907,19 @@ async function exportDecodeFrame(c, t) {
     if (!m || !m.src) { d.sources.set(c.id, null); return false; }
     if (!d.opening.has(c.id)) d.opening.set(c.id, ExportFrameSource.open(m.src));
     src = await d.opening.get(c.id);
+    // the export may have ended while this opened (its watchdog gave up, a cancel): the source is
+    // nobody's then, and the frame map may be the next export's
+    if (runtime.exportDecode !== d) { src?.close(); return false; }
     d.sources.set(c.id, src);
   }
   if (!src) return false;
   try {
-    runtime.exportFrames.set(c.id, await src.frameAt(mediaTimeAt(c, t)));
+    const frame = await src.frameAt(mediaTimeAt(c, t));
+    if (runtime.exportDecode !== d) return false;   // ended meanwhile; its end closed this source
+    runtime.exportFrames.set(c.id, frame);
     return true;
   } catch (e) {   // a decode error: this clip falls back to its element for the rest of the export
+    if (runtime.exportDecode !== d) return false;
     console.warn("[FableCut] export decode failed, using the video element:", e && e.message);
     src.close(); d.sources.set(c.id, null); runtime.exportFrames.delete(c.id);
     return false;
@@ -17846,6 +17938,9 @@ async function seekVideosTo(t, { queueBusy } = {}) {
   const restoreGain = [];
   const decoded = new Set();
   const dec = runtime.exportDecode;
+  // the export this seek is for: it can end while the seek waits (its watchdog gave up), and the
+  // players may be the next export's by then, so a stale seek stops instead of moving them
+  const win = exportWindow;
   if (dec) {
     const jobs = [];
     for (const c of mediaClips()) {
@@ -17859,6 +17954,7 @@ async function seekVideosTo(t, { queueBusy } = {}) {
       jobs.push(exportDecodeFrame(c, t).then((ok) => { if (ok) decoded.add(c.id); }));
     }
     await Promise.all(jobs);
+    if (exportWindow !== win) return;
   }
   for (const c of mediaClips()) {
     if (c.kind !== "video") continue;
@@ -17912,6 +18008,7 @@ async function seekVideosTo(t, { queueBusy } = {}) {
     }
   }
   await Promise.all(waits);
+  if (exportWindow !== win) return;
   for (const c of restoreGain) {
     const chain = runtime.clipGain.get(c.id);
     if (chain?.vol) driveClipChain(chain, c, evalProps(c, t), t);
@@ -17954,7 +18051,16 @@ async function renderAudioMix(t0, t1) {
   if (dur <= 0) return null;
   const sr = 48000;
   const off = new OfflineAudioContext(2, Math.ceil(dur * sr) + 1, sr);
-  await loadFxWorklet(off); // gate / limiter render in the export too
+  // A step that never finishes would hold the export at 0% for good (a debugger attached to the tab
+  // can hold a worklet's thread at its start, for one): the effects' module and the render race a
+  // deadline that fails the mix with a reason instead.
+  let timer = null;
+  const stalled = new Promise((_, rej) => {
+    timer = setTimeout(() => rej(new Error("the audio mix didn't finish (the browser's audio renderer stalled) — try the export again")), Math.max(60, dur * 2) * 1000);
+  });
+  stalled.catch(() => { });
+  // gate / limiter / pitch render in the export too; their worklet loads only when the mix uses one
+  if (mixUsesFxWorklet()) await Promise.race([loadFxWorklet(off), stalled]);
   const mix = buildMixBuses(off, audioTrackIds(), busIdsNow());
   applyMixLevels(mix);
   mix.masterOut.connect(off.destination);
@@ -18000,7 +18106,7 @@ async function renderAudioMix(t0, t1) {
     }
     scheduled = true;
   }
-  if (!scheduled) return null;
+  if (!scheduled) { clearTimeout(timer); return null; }
   // Effect automation: step the offline render and glide each keyed
   // parameter, the same way preview drives it every frame.
   const animated = [];
@@ -18019,7 +18125,8 @@ async function renderAudioMix(t0, t1) {
       off.suspend(when).then(() => { for (const run of animated) run(t0 + when); off.resume(); });
     }
   }
-  return encodeWAV(await off.startRendering());
+  const rendered = await Promise.race([off.startRendering(), stalled]).finally(() => clearTimeout(timer));
+  return encodeWAV(rendered);
 }
 /* Frame-exact asset prep for the fast exporter: rasterize the SVG frame for
    this exact time, and refresh AI person masks synchronously. */
@@ -18059,13 +18166,15 @@ async function fastExport(opts = {}) {
   let sessId = null;
   let uploadError = null;
   const setError = (err) => { if (!uploadError) uploadError = err; };
+  let watch = null;
   try {
     els.exportTitle.textContent = "Mixing audio…";
-    const wav = await renderAudioMix(t0, t1);
+    const wav = await renderAudioMix(t0, t1);   // has its own watchdog
     if (renderCancelled) throw new Error("cancelled");
+    watch = exportWatchdog(frames / fps, setError);
     const profileId = opts.profile || effectiveEncodeProfileId();
     const cv = deliveryCanvas();
-    const begin = await fetch("/api/export/begin", {
+    const begin = await watch.guard(fetch("/api/export/begin", {
       method: "POST",
       body: JSON.stringify(delivery ? {
         fps, duration: frames / fps,
@@ -18078,7 +18187,7 @@ async function fastExport(opts = {}) {
         hasAudio: !!wav,
       }),
       signal,
-    }).then((r) => r.json());
+    }).then((r) => r.json()));
     if (!begin.id) throw new Error(begin.error || "export begin failed");
     sessId = begin.id;
     const jpegQ = delivery ? begin.jpegQuality ?? 0.95 : exportProfileMeta(profileId).jpegQuality ?? 0.95;
@@ -18087,19 +18196,19 @@ async function fastExport(opts = {}) {
     const frameType = begin.input === "png" ? "image/png" : "image/jpeg";
     exportFullCanvas = !!delivery;
     if (wav) {
-      const r = await fetch("/api/export/audio?id=" + sessId, { method: "POST", body: wav, signal });
+      const r = await watch.guard(fetch("/api/export/audio?id=" + sessId, { method: "POST", body: wav, signal }));
       if (!r.ok) throw new Error("audio upload failed");
     }
-    await loadProjectFonts();
+    await watch.guard(loadProjectFonts());
     resetExportCanvases();
-    await armExportCors();
-    await useOriginalPlayers();   // proxies are for editing — export reads the originals
+    await watch.guard(armExportCors());
+    await watch.guard(useOriginalPlayers());   // proxies are for editing — export reads the originals
     exportDecodeBegin();
     // JPEG off the compositor thread: snapshot is sync, encode/upload run ahead
     // under backpressure. Awaiting toBlob every frame was slower than ffmpeg.
     const up = createExportUploader(sessId, {
       batchItems: 8, batchBytes: 512 * 1024, signal,
-      getError: () => uploadError, setError,
+      getError: () => uploadError, setError, onSent: watch.moved,
     });
     const workers = createJpegWorkers(Math.min(3, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)));
     let pixelChain = Promise.resolve();
@@ -18121,14 +18230,15 @@ async function fastExport(opts = {}) {
       // enough that play-ahead would overrun during the wait (not on every blip).
       const queueBusy = pixelsInflight > 6 || up.inFlight() > 4;
       if (pixelsInflight > 4) pauseExportVideos();
-      await waitPixels(6);
+      await waitPixels(6);   // the polling waits see the watchdog's error themselves
       await up.waitBackpressure(4);
       const t = t0 + f / fps;
       state.time = t;
-      await seekVideosTo(t, { queueBusy });
-      await prepareFrameAssets(t);
+      await watch.guard(seekVideosTo(t, { queueBusy }));
+      await watch.guard(prepareFrameAssets(t));
       drawFrame(t);
       const snap = snapshotExportFrame();
+      watch.moved();
       pixelsInflight++;
       let jpegP;
       if (snap.kind === "bmp") {
@@ -18152,6 +18262,7 @@ async function fastExport(opts = {}) {
         const buf = await jpegP;
         if (!buf || !(buf.byteLength || buf.size || buf.length)) throw new Error("frame encode failed");
         up.push(buf instanceof ArrayBuffer ? new Uint8Array(buf) : buf);
+        watch.moved();
       }).catch((err) => { setError(err); throw err; }).finally(() => { pixelsInflight--; });
       const pct = ((f + 1) / frames) * 100;
       els.exportProgress.style.width = pct.toFixed(1) + "%";
@@ -18159,14 +18270,15 @@ async function fastExport(opts = {}) {
       if (opts.onProgress) opts.onProgress(0.97 * (f + 1) / frames);
       if (job) reportExportJob(job, { progress: 0.97 * (f + 1) / frames });
     }
-    await pixelChain;
+    await watch.guard(pixelChain);
     if (uploadError) throw uploadError;
     els.exportTitle.textContent = "Encoding…";
-    await up.done();
+    await watch.guard(up.done());
     if (uploadError) throw uploadError;
     } finally {
       try { workers?.terminate(); } catch { }
     }
+    watch.stop();   // finishing (the encoder's last frames, the checks) can take a while on its own
     const end = await fetch("/api/export/end?id=" + sessId, { method: "POST", signal }).then((r) => r.json());
     if (!end.src) throw new Error(end.error || "encode failed");
     const outs = end.outputs || [{ file: decodeURIComponent(end.src.split("/").pop()), ok: true, src: end.src }];
@@ -18199,6 +18311,9 @@ async function fastExport(opts = {}) {
     if (job) await reportExportJob(job, { status: "failed", error: msg }, true);
     else if (msg !== "cancelled" && !opts.silent) alert("Export failed: " + msg);
   } finally {
+    watch?.stop();
+    // over, however it ended: steps still waiting on this export (a seek, an upload) stop too
+    try { exportAbort?.abort(); } catch { }
     exportAbort = null;
     exportFullCanvas = false;
     exportDecodeEnd();
@@ -18792,13 +18907,14 @@ async function webCodecsExport(name) {
   let encoder = null;
   let uploadError = null;
   const setError = (err) => { if (!uploadError) uploadError = err; };
-  let up = null;
+  let up = null, watch = null;
   try {
     els.exportTitle.textContent = "Mixing audio…";
-    const wav = await renderAudioMix(t0, t1);
+    const wav = await renderAudioMix(t0, t1);   // has its own watchdog
     if (renderCancelled) throw new Error("cancelled");
+    watch = exportWatchdog(frames / fps, setError);
 
-    const begin = await fetch("/api/export/begin", {
+    const begin = await watch.guard(fetch("/api/export/begin", {
       method: "POST",
       body: JSON.stringify({
         fps,
@@ -18807,16 +18923,16 @@ async function webCodecsExport(name) {
         hasAudio: !!wav,
       }),
       signal,
-    }).then((r) => r.json());
+    }).then((r) => r.json()));
     if (!begin.id) throw new Error(begin.error || "export begin failed");
     sessId = begin.id;
     if (wav) {
-      const r = await fetch("/api/export/audio?id=" + sessId, { method: "POST", body: wav, signal });
+      const r = await watch.guard(fetch("/api/export/audio?id=" + sessId, { method: "POST", body: wav, signal }));
       if (!r.ok) throw new Error("audio upload failed");
     }
     up = createExportUploader(sessId, {
       batchItems: 12, batchBytes: 128 * 1024, signal,
-      getError: () => uploadError, setError,
+      getError: () => uploadError, setError, onSent: watch.moved,
     });
 
     // Always encode at project/frame resolution (not display CSS size).
@@ -18843,10 +18959,10 @@ async function webCodecsExport(name) {
       avc: { format: "annexb" },
       latencyMode: "quality",
     });
-    await loadProjectFonts();
+    await watch.guard(loadProjectFonts());
     resetExportCanvases();
-    await armExportCors();
-    await useOriginalPlayers();   // proxies are for editing — export reads the originals
+    await watch.guard(armExportCors());
+    await watch.guard(useOriginalPlayers());   // proxies are for editing — export reads the originals
     exportDecodeBegin();
 
     for (let f = 0; f < frames; f++) {
@@ -18854,12 +18970,12 @@ async function webCodecsExport(name) {
       if (uploadError) throw uploadError;
       const queueBusy = up.inFlight() > 4 || encoder.encodeQueueSize > 4;
       if (up.inFlight() > 3 || encoder.encodeQueueSize > 3) pauseExportVideos();
-      await up.waitBackpressure(4);
+      await up.waitBackpressure(4);   // the polling waits see the watchdog's error themselves
       await waitEncodeQueue(encoder, 4, { signal, getError: () => uploadError });
       const t = t0 + f / fps;
       state.time = t;
-      await seekVideosTo(t, { queueBusy });
-      await prepareFrameAssets(t);
+      await watch.guard(seekVideosTo(t, { queueBusy }));
+      await watch.guard(prepareFrameAssets(t));
       drawFrame(t);
       // Absolute µs timestamps; duration = delta so average rate stays exact
       // (constant Math.round(1e6/fps) drifts, e.g. 33333µs → avg 1000000/33333).
@@ -18880,14 +18996,16 @@ async function webCodecsExport(name) {
       } finally {
         frame.close();
       }
+      watch.moved();
       const pct = ((f + 1) / frames) * 100;
       els.exportProgress.style.width = pct.toFixed(1) + "%";
       els.exportTitle.textContent = `Encoding… ${pct.toFixed(0)}%`;
     }
     els.exportTitle.textContent = "Finishing…";
-    await encoder.flush();
-    await up.done();
+    await watch.guard(encoder.flush());
+    await watch.guard(up.done());
     if (uploadError) throw uploadError;
+    watch.stop();
     encoder.close();
     encoder = null;
     const end = await fetch("/api/export/end?id=" + sessId, { method: "POST", signal }).then((r) => r.json());
@@ -18902,6 +19020,8 @@ async function webCodecsExport(name) {
     const msg = e?.name === "AbortError" ? "cancelled" : String(e.message || e);
     if (msg !== "cancelled") alert("Export failed: " + msg);
   } finally {
+    watch?.stop();
+    try { exportAbort?.abort(); } catch { }   // over: steps still waiting on this export stop too
     exportAbort = null;
     exportDecodeEnd();
     restoreExportVideoState();
