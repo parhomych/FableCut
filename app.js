@@ -18547,16 +18547,59 @@ function onBatchListClick(e) {
    and profile and reports back. A cancel from the agent arrives as the reply
    to a progress report. */
 let exportJobReportAt = 0;
+let exportJobHeartbeat = null;
+function startExportJobHeartbeat(id) {
+  // Liveness is independent of frame progress: audio preparation and the
+  // encoder's final checks can take minutes. The render/audio watchdogs still
+  // decide whether work has stalled; this timer never calls their moved().
+  // Unbounded external awaits must not keep a job alive forever: after no real
+  // progress for max(15 min, twice the project duration), stop refreshing and
+  // let the unchanged server's 120 s report deadline expire it. The floor
+  // covers delivery checks (10 min loudness + 60 s probe, with grace). Only a
+  // numerical progress increase renews this budget, never a heartbeat/reply.
+  // A tab's unresolved external promise may still need cancel/reload; headless
+  // jobs are closed by the server when their report deadline expires.
+  const idleMs = Math.max(15 * 60 * 1000, projDur() * 2000);
+  const h = { id, progress: 0, movedAt: performance.now(), pending: null, stopped: false, stop() {
+    h.stopped = true; clearInterval(timer);
+  } };
+  const timer = setInterval(() => {
+    if (performance.now() - h.movedAt >= idleMs) return h.stop();
+    if (renderCancelled && state.exporting) return h.stop();
+    reportExportJob(id, { progress: h.progress }, true);
+  }, 10000);
+  exportJobHeartbeat = h;
+  return h;
+}
 async function reportExportJob(id, body, force = false) {
+  const h = exportJobHeartbeat?.id === id ? exportJobHeartbeat : null;
+  if (h) {
+    if (Number.isFinite(body.progress)) {
+      if (body.progress > h.progress) h.movedAt = performance.now();
+      h.progress = body.progress;
+    }
+    if (body.status) h.stop();
+    else if (h.stopped || h.pending) return;
+  }
   const now = performance.now();
   if (!force && now - exportJobReportAt < 1000) return; // a heartbeat, not a stream
   exportJobReportAt = now;
-  try {
-    const r = await fetch("/api/export/job/report?id=" + encodeURIComponent(id), {
-      method: "POST", body: JSON.stringify(body),
-    }).then((x) => x.json());
-    if (r?.cancel) { renderCancelled = true; exportAbort?.abort(); }
-  } catch { }
+  const send = async () => {
+    try {
+      const r = await fetch("/api/export/job/report?id=" + encodeURIComponent(id), {
+        method: "POST", body: JSON.stringify(body),
+      }).then((x) => x.json());
+      if (r?.cancel && (!h || exportJobHeartbeat === h)) {
+        h?.stop(); renderCancelled = true; exportAbort?.abort();
+      }
+    } catch { }
+  };
+  if (!h) return send();
+  // Drop redundant progress while a report is in flight, but serialize the
+  // terminal report behind it so a slow request cannot overtake completion.
+  const pending = (h.pending || Promise.resolve()).then(send);
+  h.pending = pending;
+  try { await pending; } finally { if (h.pending === pending) h.pending = null; }
 }
 let skippedTicket = null, skippedTimer = 0;
 async function runExportJob(ticket) {
@@ -18589,7 +18632,10 @@ async function runExportJob(ticket) {
   if (ticket.kind === "transcribe") return runTranscribeJob(ticket, fail);
   // from here until the job ends, a project opened elsewhere waits: the job renders the one it was asked for
   runtime.jobHold = (runtime.jobHold || 0) + 1;
+  const heartbeat = ticket.kind === "export" ? startExportJobHeartbeat(ticket.id) : null;
   try { return await runHeldJob(ticket, fail); } finally {
+    heartbeat?.stop();
+    if (exportJobHeartbeat === heartbeat) exportJobHeartbeat = null;
     runtime.jobHold--;
     if (!runtime.jobHold && runtime.pendingSync) syncFromServer();
   }
@@ -18597,6 +18643,7 @@ async function runExportJob(ticket) {
 async function runHeldJob(ticket, fail) {
   if (ticket.kind === "scopes") return runScopesJob(ticket, fail);
   if (ticket.kind === "track") return runTrackJob(ticket, fail);
+  const heartbeat = exportJobHeartbeat?.id === ticket.id ? exportJobHeartbeat : null;
   if (!state.ffmpeg) {
     const j = await fetch("/api/export/ffmpeg").then((r) => r.json()).catch(() => ({}));
     state.ffmpeg = !!j.available;
@@ -18614,6 +18661,7 @@ async function runHeldJob(ticket, fail) {
     // an explicit profile wins; then the job's delivery spec, the project's, else the raw default
     const want = ticket.profile || ticket.deliveries ? null : ticket.delivery || project.delivery || null;
     if (want || ticket.deliveries) await fetchDeliveryInfo();
+    if (heartbeat?.stopped) return fail("cancelled or export reporting expired");
     if (ticket.deliveries) {
       // one render per frame rate; the job reports every file at the end
       const specs = ticket.deliveries.map((d) => normalizeDelivery(d).spec);
@@ -18624,6 +18672,7 @@ async function runHeldJob(ticket, fail) {
         const all = [];
         let i = 0;
         for (const group of groups.values()) {
+          if (heartbeat?.stopped) return fail("cancelled or export reporting expired");
           const res = await fastExport({ deliveries: group.map((delivery) => ({ delivery })), silent: true,
             onProgress: (f) => reportExportJob(ticket.id, { progress: (i + f) / groups.size }) });
           i++;

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Claimed export jobs keep reporting during preparation, audio mixing and final
+  checks without inventing frame progress. Reports are serialized, and a finite
+  idle budget still lets genuinely stuck jobs expire.
+- Cancelling during export preparation or between frame-rate delivery groups
+  prevents the next render from starting and resetting the cancellation flag.
+
 ## [1.22.0] - 2026-11-30
 
 ### Added
