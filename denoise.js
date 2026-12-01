@@ -28,7 +28,7 @@ function denoiseName(srcName, amount) {
 }
 function probe(file) {
   const r = spawnSync("ffprobe", ["-v", "error", "-select_streams", "a:0",
-    "-show_entries", "stream=channels:format=duration", "-of", "json", file], { encoding: "utf8" });
+    "-show_entries", "stream=channels:format=duration", "-of", "json", file], { encoding: "utf8", windowsHide: true });
   if (r.error) throw new Error("ffprobe not found on PATH — needed for noise reduction");
   try {
     const j = JSON.parse(r.stdout);
@@ -41,7 +41,7 @@ function probe(file) {
 function measureNoiseFloor(file) {
   return new Promise((resolve, reject) => {
     const SR = 16000, WIN = SR / 20;
-    const proc = spawn("ffmpeg", ["-v", "error", "-i", file, "-vn", "-map", "0:a:0", "-ac", "1", "-ar", String(SR), "-f", "f32le", "-"]);
+    const proc = spawn("ffmpeg", ["-v", "error", "-i", file, "-vn", "-map", "0:a:0", "-ac", "1", "-ar", String(SR), "-f", "f32le", "-"], { windowsHide: true });
     const levels = [];
     let sum = 0, n = 0, rest = Buffer.alloc(0);
     proc.stdout.on("data", (chunk) => {
@@ -81,7 +81,7 @@ function denoiseFile(file, outDir, amount) {
   return measureNoiseFloor(file).then((floor) => new Promise((resolve, reject) => {
     const nf = Math.round(Math.min(-20, Math.max(-80, floor + FLOOR_OFFSET_DB)) * 10) / 10;
     const proc = spawn("ffmpeg", ["-v", "error", "-y", "-i", file, "-vn", "-map", "0:a:0",
-      "-af", `afftdn=nr=${a.nr}:nf=${nf}`, "-c:a", "flac", part]);
+      "-af", `afftdn=nr=${a.nr}:nf=${nf}`, "-c:a", "flac", part], { windowsHide: true });
     let err = "";
     proc.stderr.on("data", (d) => { err = (err + d).slice(-2000); });
     proc.on("error", () => reject(new Error("ffmpeg not found on PATH — needed for noise reduction")));

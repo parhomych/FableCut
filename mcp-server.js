@@ -114,7 +114,7 @@ async function ensureUIServer() {
      With the flag set, report the missing server instead of starting one. */
   if (process.env.FABLECUT_NO_AUTOSTART === "1") return false;
   spawn(process.execPath, [path.join(ROOT, "server.js")],
-    { cwd: ROOT, detached: true, stdio: "ignore" }).unref();
+    { cwd: ROOT, detached: true, stdio: "ignore", windowsHide: true }).unref();
   for (let i = 0; i < 12; i++) {
     await sleep(300);
     if (await httpOk(API + "/api/project")) return true;
@@ -130,7 +130,7 @@ function ffprobeDuration(file) {
   try {
     const r = spawnSync("ffprobe",
       ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file],
-      { encoding: "utf8", timeout: 10_000 });
+      { encoding: "utf8", timeout: 10_000, windowsHide: true });
     const d = parseFloat((r.stdout || "").trim());
     return isNaN(d) ? undefined : Math.round(d * 1000) / 1000;
   } catch { return undefined; }
@@ -613,7 +613,7 @@ function clipSourceLen(c) {
 }
 function probeChannels(file) {
   const r = spawnSync("ffprobe", ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels",
-    "-of", "csv=p=0", file], { encoding: "utf8" });
+    "-of", "csv=p=0", file], { encoding: "utf8", windowsHide: true });
   if (r.error) throw new Error("ffprobe not found on PATH — needed to measure audio");
   const n = parseInt(String(r.stdout).trim(), 10);
   return n > 0 ? n : 0;
@@ -629,7 +629,7 @@ function streamClipAudio(proj, c0, onStart, onChunk) {
   return new Promise((resolve, reject) => {
     const proc = spawn("ffmpeg", ["-v", "error", "-ss", String(Math.max(0, +c0.in || 0)),
       "-t", String(Math.max(0.01, clipSourceLen(c0))), "-i", file, "-vn", "-map", "0:a:0",
-      "-ar", String(NORM_SR), "-f", "f32le", "-acodec", "pcm_f32le", "-"]);
+      "-ar", String(NORM_SR), "-f", "f32le", "-acodec", "pcm_f32le", "-"], { windowsHide: true });
     let rest = Buffer.alloc(0), err = "";
     const frameBytes = 4 * nCh;
     proc.stdout.on("data", (chunk) => {
@@ -798,7 +798,7 @@ function sampleFrames(file, c, w, h) {
     ? ["-v", "error", "-i", file, "-frames:v", "1", "-vf", `scale=${w}:${h}`, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
     : ["-v", "error", "-ss", String(Math.max(0, +c.in || 0)), "-t", String(len), "-i", file, "-an",
        "-vf", `fps=${R.SAMPLE_FPS},scale=${w}:${h}`, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"];
-  const r = require("child_process").spawnSync("ffmpeg", args, { maxBuffer: 1 << 29, timeout: Math.max(120000, len * 2000) });
+  const r = require("child_process").spawnSync("ffmpeg", args, { maxBuffer: 1 << 29, timeout: Math.max(120000, len * 2000), windowsHide: true });
   if (r.error?.code === "ENOENT") throw new Error("ffmpeg not found on PATH — needed to look at the footage");
   if (r.error) throw new Error(`ffmpeg couldn't read ${c.id}: ${r.error.code === "ETIMEDOUT" ? "it took too long" : r.error.message}`);
   if (r.status !== 0) throw new Error(`ffmpeg couldn't read ${c.id}: ${String(r.stderr).trim().split("\n").pop()}`);
@@ -836,7 +836,7 @@ async function reframeTool(args) {
     if (!file) { skip.push({ id: c.id, why: "media file not found" }); continue; }
     let src = m.width > 0 && m.height > 0 ? { width: m.width, height: m.height } : null;
     if (!src) {
-      const pr = require("child_process").spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file], { timeout: 10000 });
+      const pr = require("child_process").spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file], { timeout: 10000, windowsHide: true });
       const [w, h] = String(pr.stdout).trim().split(",").map(Number);
       if (w > 0 && h > 0) src = { width: w, height: h };
     }
@@ -875,7 +875,7 @@ function streamPicture(file, from, len, w, h, push) {
   const H = require("./highlights.js");
   return new Promise((resolve, reject) => {
     const proc = spawn("ffmpeg", ["-v", "error", "-ss", String(Math.max(0, from)), "-t", String(Math.max(0.1, len)), "-i", file, "-an",
-      "-vf", `fps=${H.PIC_FPS},scale=${w}:${h}`, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+      "-vf", `fps=${H.PIC_FPS},scale=${w}:${h}`, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], { windowsHide: true });
     const fb = w * h * 3;
     let rest = Buffer.alloc(0), err = "", n = 0;
     const tm = setTimeout(() => { proc.kill(); reject(new Error("ffmpeg took too long reading the footage")); }, Math.max(120000, len * 1000));
@@ -927,7 +927,7 @@ async function highlightsTool(args) {
     if (!file) { skip.push({ id: s.id, why: "media file not found" }); continue; }
     let mw = s.media.width, mh = s.media.height;
     if (!(mw > 0 && mh > 0)) {
-      const pr = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file], { timeout: 10000 });
+      const pr = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file], { timeout: 10000, windowsHide: true });
       [mw, mh] = String(pr.stdout || "").trim().split(",").map(Number);
     }
     const w = H.SAMPLE_W, h = Math.max(8, Math.round((w * (mw > 0 && mh > 0 ? mh / mw : 9 / 16)) / 2) * 2);

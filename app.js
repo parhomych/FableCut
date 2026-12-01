@@ -767,6 +767,7 @@ const runtime = {
   clipGain: new Map(),  // clipId -> GainNode
   mediaAux: new Map(),  // mediaId -> {img?, thumb?, svgText?, svgAnimated?}
   audioBufs: new Map(), // media src -> Promise<AudioBuffer> (waveforms + export mix); by file, so a relinked entry decodes its new one
+  mediaStat: new Map(), // media src -> {size, mtimeMs} to detect files replaced in place on disk
   wavePeaks: new Map(), // mediaId -> {src, channels: Float32Array[], max: Float32Array} | Float32Array (legacy) | {src, pending}
   library: {},          // dir -> [{name, rel, src, size}] cached /api/library results
   customFonts: [],      // family names loaded from /library/fonts
@@ -1805,6 +1806,16 @@ async function syncFromServer(force) {
       clash = true;
     }
     applyProject(data);
+    {
+      const prevById = new Map((mediaBefore || []).map((m) => [m.id, m]));
+      const activeSrcs = new Set(project.media.map((m) => m.src));
+      for (const src of [...runtime.audioBufs.keys()]) if (!activeSrcs.has(src)) runtime.audioBufs.delete(src);
+      for (const m of project.media) {
+        const prev = prevById.get(m.id);
+        if (prev && (prev.src !== m.src || (prev.duration != null && m.duration != null && Math.abs(prev.duration - m.duration) > 1e-3)))
+          reloadMediaSource(m, prev.src);
+      }
+    }
     const step = before && outsideEditStep(before, undoSnapshot(), mediaBefore, project.media);
     if (step) pushUndo(step);
     if (clash) toast(step ? "The project was changed from outside while you were editing. Ctrl+Z puts your version back."
@@ -1909,7 +1920,7 @@ function getAudioBuffer(m) {
   const src = m.src;
   let p = runtime.audioBufs.get(src);
   if (!p) {
-    p = fetch(src).then((r) => r.arrayBuffer())
+    p = fetch(src, { cache: "no-store" }).then((r) => r.arrayBuffer())
       .then((ab) => getDecodeCtx().decodeAudioData(ab));
     runtime.audioBufs.set(src, p);
     p.catch(() => runtime.audioBufs.delete(src));
@@ -2710,34 +2721,55 @@ function revealInProject(c) {
 const mediaOffline = new Set();   // media ids whose file is missing (runtime only, re-checked on every change)
 function isMediaOffline(id) { return !!id && mediaOffline.has(id); }
 const isLocalSrc = (src) => /^\/(media|library)\//.test(String(src || ""));
-let offlineCheckTimer = null, offlineChecking = false;
+let offlineCheckTimer = null, offlineChecking = null;
 function scheduleOfflineCheck(delay = 300) {
   clearTimeout(offlineCheckTimer);
   offlineCheckTimer = setTimeout(() => { checkOffline(); refreshProxyStatus(); }, delay);
 }
 async function checkOffline() {
-  if (!state.connected || offlineChecking) return;
+  if (!state.connected) return;
+  if (offlineChecking) return offlineChecking;
   const list = project.media.filter((m) => !m.transient && (isLocalSrc(m.src) || /^blob:/.test(m.src || "")));
-  offlineChecking = true;
-  try {
-    const res = await fetch("/api/media-info", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ srcs: [...new Set(list.map((m) => m.src))], stat: true }),
-    });
-    if (!res.ok) return;
-    const { info } = await res.json();
-    const was = new Set(mediaOffline);
-    mediaOffline.clear();
-    for (const m of list) if (info && info[m.src] === null) mediaOffline.add(m.id);
-    // a file that came back (put back, or relinked by an agent): reload what was cached from it
-    for (const id of was) if (!mediaOffline.has(id)) { const m = getMedia(id); if (m) reloadMediaSource(m); }
-    const changed = was.size !== mediaOffline.size || [...was].some((id) => !mediaOffline.has(id));
-    if (changed) {
-      renderBin(); state.dirtyTimeline = true;
-      const fresh = [...mediaOffline].filter((id) => !was.has(id));
-      if (fresh.length) toast(`${fresh.length === 1 ? `“${getMedia(fresh[0])?.name}” is` : fresh.length + " files are"} offline — right-click it in the bin → Relink…`);
-    }
-  } catch { } finally { offlineChecking = false; }
+  const run = (async () => {
+    try {
+      const res = await fetch("/api/media-info", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ srcs: [...new Set(list.map((m) => m.src))], stat: true }),
+      });
+      if (!res.ok) return;
+      const { info } = await res.json();
+      const was = new Set(mediaOffline);
+      const replaced = [];
+      mediaOffline.clear();
+      for (const m of list) {
+        const st = info ? info[m.src] : undefined;
+        if (st === null) {
+          mediaOffline.add(m.id);
+          runtime.mediaStat.delete(m.src);
+        } else if (st && typeof st === "object") {
+          const prev = runtime.mediaStat.get(m.src);
+          const statChanged = !!(prev && (prev.size !== st.size || prev.mtimeMs !== st.mtimeMs));
+          runtime.mediaStat.set(m.src, st);
+          if (statChanged || was.has(m.id)) replaced.push(m);
+        }
+      }
+      // a file that came back or was overwritten in place: reload what was cached from it
+      const seenReload = new Set();
+      for (const m of replaced) {
+        if (seenReload.has(m.id)) continue;
+        seenReload.add(m.id);
+        reloadMediaSource(m);
+      }
+      const changed = was.size !== mediaOffline.size || [...was].some((id) => !mediaOffline.has(id));
+      if (changed) {
+        renderBin(); state.dirtyTimeline = true;
+        const fresh = [...mediaOffline].filter((id) => !was.has(id));
+        if (fresh.length) toast(`${fresh.length === 1 ? `“${getMedia(fresh[0])?.name}” is` : fresh.length + " files are"} offline — right-click it in the bin → Relink…`);
+      }
+    } catch { } finally { offlineChecking = null; }
+  })();
+  offlineChecking = run;
+  return run;
 }
 /* Everything cached from a media file (players, picture, waveform, thumbnail) is dropped and read again. */
 function reloadMediaSource(m, oldSrc) {
@@ -2746,6 +2778,8 @@ function reloadMediaSource(m, oldSrc) {
   proxyStatus.delete(m.id);
   for (const [id, el] of runtime.clipEls)
     if (el._fcSrc === m.src || (oldSrc && el._fcSrc === oldSrc) || (proxySrc && el._fcSrc === proxySrc)) releaseClipEl(id);
+  runtime.audioBufs.delete(m.src);
+  if (oldSrc) runtime.audioBufs.delete(oldSrc);
   runtime.mediaAux.delete(m.id);
   runtime.wavePeaks.delete(m.id);
   if (state.source.mediaId === m.id) { const sm = m; clearSource(); loadSourceFromMedia(sm); }
@@ -17941,6 +17975,7 @@ function encodeWAV(buf) {
    and fades. t0/t1 are timeline seconds (export window); mix time 0 is t0. */
 const FX_AUTOMATION_STEP = 0.02; // export automation resolution, seconds
 async function renderAudioMix(t0, t1) {
+  if (state.connected && typeof checkOffline === "function") await checkOffline();
   const jobs = [];
   for (const c of mediaClips()) {
     if (c.kind !== "audio" && c.kind !== "video") continue;

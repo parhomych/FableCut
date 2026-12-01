@@ -275,7 +275,7 @@ async function downloadImportUrl(raw, destDir, opts = {}) {
 let hasFfmpeg = null;
 function ffmpegAvailable() {
   if (hasFfmpeg == null) {
-    try { hasFfmpeg = spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status === 0; }
+    try { hasFfmpeg = spawnSync("ffmpeg", ["-version"], { stdio: "ignore", windowsHide: true }).status === 0; }
     catch { hasFfmpeg = false; }
   }
   return hasFfmpeg;
@@ -286,7 +286,7 @@ function maybeFaststart(file) {
   const tmp = file + ".fs" + path.extname(file);
   return new Promise((resolve) => {
     execFile("ffmpeg", ["-y", "-i", file, "-c", "copy", "-movflags", "+faststart", tmp],
-      { maxBuffer: 1 << 24 }, (err) => {
+      { maxBuffer: 1 << 24, windowsHide: true }, (err) => {
         if (err) { try { fs.rmSync(tmp, { force: true }); } catch {} return resolve(); }
         try { fs.rmSync(file); fs.renameSync(tmp, file); } catch { try { fs.rmSync(tmp, { force: true }); } catch {} }
         resolve();

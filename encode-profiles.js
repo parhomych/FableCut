@@ -272,7 +272,7 @@ function dryRunProfile(profile, { fps = 30, hasAudio = true } = {}) {
       resolve(result);
     };
     try {
-      proc = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] });
+      proc = spawn("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     } catch (e) {
       finish({ ok: false, error: e.message || String(e) });
       return;

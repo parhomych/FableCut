@@ -85,7 +85,7 @@ function requestAllowed(req) {
 /* ffmpeg powers optional niceties (faststart remux on upload, fast export).
    Everything else works without it. */
 let HAS_FFMPEG = false;
-try { HAS_FFMPEG = spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status === 0; } catch {}
+try { HAS_FFMPEG = spawnSync("ffmpeg", ["-version"], { stdio: "ignore", windowsHide: true }).status === 0; } catch {}
 
 const MIME = {
   ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -293,7 +293,7 @@ function reserveExportPaths(dir, baseName, ext) {
 }
 function run(cmd, args) {
   return new Promise((resolve, reject) => {
-    execFile(cmd, args, { maxBuffer: 1 << 24 }, (err, _out, stderr) =>
+    execFile(cmd, args, { maxBuffer: 1 << 24, windowsHide: true }, (err, _out, stderr) =>
       err ? reject(new Error((stderr || String(err)).slice(-800))) : resolve());
   });
 }
@@ -497,7 +497,7 @@ function startDeliveryEncoders(sess) {
     const proc = spawn("ffmpeg", Delivery.ffmpegArgs(o.spec, {
       fps: sess.fps, input: sess.input, canvasW: sess.canvasW, canvasH: sess.canvasH, frame: o.frame,
       wavPath: sess.wav, outPath: o.partPath, duration: sess.duration, loudnorm: o.loudnorm,
-    }), { stdio: ["pipe", "ignore", "pipe"] });
+    }), { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
     proc.stderr.on("data", (d) => { o.stderr = (o.stderr + d).slice(-2000); });
     proc.stdin.on("error", () => { });
     o.proc = proc;
@@ -572,7 +572,7 @@ function startEncoder(sess) {
     fps: sess.fps, wavPath: sess.wav, outPath: sess.partPath,
     pixelFormat: sess.pixelFormat, width: sess.width, height: sess.height,
   });
-  const proc = spawn("ffmpeg", args, { stdio: ["pipe", "ignore", "pipe"] });
+  const proc = spawn("ffmpeg", args, { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
   proc.stderr.on("data", (d) => { sess.stderr = (sess.stderr + d).slice(-2000); });
   // EPIPE on end()/late writes is normal once ffmpeg has exited; writeExportFrame
   // attaches its own error listener while a backpressured write is in flight.
@@ -630,7 +630,7 @@ function startAnnexbEncoder(sess) {
   // do not use -shortest: with unset/generated PTS it drops the audio track
   if (sess.wav) args.push("-map", "1:a:0", "-c:a", "aac", "-b:a", "192k");
   args.push("-movflags", "+faststart+write_colr", sess.partPath);
-  attachProc(sess, spawn("ffmpeg", args, { stdio: ["pipe", "ignore", "pipe"] }));
+  attachProc(sess, spawn("ffmpeg", args, { stdio: ["pipe", "ignore", "pipe"], windowsHide: true }));
   return sess.proc;
 }
 /** Stop an export's ffmpeg. An ffmpeg waiting on an input pipe that gets no more

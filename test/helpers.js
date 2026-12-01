@@ -200,4 +200,4 @@ function startMcp(t, dataDir, env = {}) {
   return api;
 }
 
-module.exports = { ROOT, seedProject, makeDataDir, readProject, writeProject, startServer, startMcp, rawGet };
+module.exports = { ROOT, seedProject, makeDataDir, readProject, writeProject, freePort, startServer, startMcp, rawGet };
