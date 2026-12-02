@@ -17,6 +17,7 @@ const PENDING_TAB_MS = 20_000;       // an open tab answers SSE within a beat
 const PENDING_HEADLESS_MS = 90_000;  // a cold browser has to boot and load media
 const STALL_MS = 120_000;            // a running tab reports at least every few seconds
 const KEEP_MS = 60 * 60 * 1000;
+const BROWSER_STDERR_MAX = 8192;
 
 /** A Chromium-family browser to run headless: FABLECUT_CHROME, else the usual
  *  Chrome / Edge / Chromium install paths for this platform. Null if none. */
@@ -49,29 +50,44 @@ function createExportJobs(opts) {
   const jobs = new Map();
   let timer = null;
   const isEnded = (j) => j.status === "done" || j.status === "failed" || j.status === "cancelled";
+  const isActiveExport = (id) => {
+    const j = jobs.get(id);
+    return !!j && j.status === "running" && j.kind === "export";
+  };
   const view = (j) => ({
     id: j.id, kind: j.kind, status: j.status, via: j.via, range: j.range, profile: j.profile || null, preset: j.delivery ? j.delivery.preset || "custom" : null,
     time: j.time ?? null, progress: j.progress, src: j.src || null, result: j.result || null, error: j.error || null,
     created: j.created, updated: j.updated,
   });
 
-  function closeBrowser(j) {
-    const b = j.browser;
-    if (!b) return;
-    j.browser = null;
-    try { b.proc.kill(); } catch {}
+  function removeBrowserProfile(b) {
     if (b.keep) return;
     // The profile dir is locked until the browser exits.
     const rm = (n) => fs.rm(b.profileDir, { recursive: true, force: true }, (err) => {
       if (err && n > 0) setTimeout(() => rm(n - 1), 1000);
     });
-    b.proc.once("exit", () => rm(5));
-    setTimeout(() => rm(5), 3000);
+    if (b.proc.exitCode != null || b.proc.signalCode != null) rm(5);
+    else {
+      b.proc.once("exit", () => rm(5));
+      setTimeout(() => rm(5), 3000);
+    }
+  }
+  function closeBrowser(j) {
+    const b = j.browser;
+    if (!b) return;
+    j.browser = null;
+    removeBrowserProfile(b);
+    try { b.proc.kill(); } catch {}
   }
   function end(j, status, fields = {}) {
     if (isEnded(j)) return;
     Object.assign(j, fields, { status, updated: Date.now() });
     closeBrowser(j);
+    if (status === "done") j.sessions.clear();
+    else if (j.sessions.size) {
+      try { opts.cleanupSessions?.(j.id, [...j.sessions]); } catch {}
+      j.sessions.clear();
+    }
   }
   function sweep() {
     const now = Date.now();
@@ -87,22 +103,35 @@ function createExportJobs(opts) {
     if (![...jobs.values()].some((j) => !isEnded(j)) && timer) { clearInterval(timer); timer = null; }
   }
   function launch(j) {
-    const exe = findBrowser();
+    const exe = opts.findBrowser ? opts.findBrowser() : findBrowser();
     if (!exe) throw Object.assign(new Error("no editor tab is open and no Chrome / Edge was found to export headless — " +
       "open the editor in a browser, or set FABLECUT_CHROME to a Chromium-based browser"), { code: 409 });
     const kept = opts.keepProfile ? opts.keepProfile(j.kind) : null;
     if (kept) fs.mkdirSync(kept, { recursive: true });
     const profileDir = kept || fs.mkdtempSync(path.join(os.tmpdir(), "fablecut-export-"));
-    const proc = spawn(exe, [
+    const proc = (opts.spawnBrowser || spawn)(exe, [
       "--headless=new", `--user-data-dir=${profileDir}`, "--no-first-run", "--no-default-browser-check",
       "--disable-extensions", "--mute-audio", "--autoplay-policy=no-user-gesture-required",
       "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
       "--disable-backgrounding-occluded-windows", "--window-size=1600,900",
       opts.url(j.id),
-    ], { stdio: "ignore", windowsHide: true });
+    ], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
     j.browser = { proc, profileDir, keep: !!kept };
+    let stderr = "";
+    proc.stderr?.on("data", (chunk) => { stderr = (stderr + String(chunk)).slice(-BROWSER_STDERR_MAX); });
     proc.on("error", (e) => end(j, "failed", { error: "could not start the headless browser: " + e.message }));
-    proc.on("exit", () => { if (j.browser) { j.browser = null; if (!isEnded(j)) end(j, "failed", { error: "the headless browser exited before the export finished" }); } });
+    proc.on("exit", (code, signal) => {
+      if (!j.browser) return;
+      const browser = j.browser;
+      j.browser = null;
+      removeBrowserProfile(browser);
+      if (isEnded(j)) return;
+      const details = [];
+      if (code != null) details.push(`exit code ${code}`);
+      if (signal) details.push(`signal ${signal}`);
+      if (stderr.trim()) details.push(`stderr: ${stderr.trim()}`);
+      end(j, "failed", { error: `the headless browser exited before the export finished${details.length ? ` (${details.join("; ")})` : ""}` });
+    });
   }
 
   return {
@@ -128,6 +157,7 @@ function createExportJobs(opts) {
         name: kind === "export" && typeof name === "string" && name.trim() ? name.trim().slice(0, 120) : null,
         deliveries: kind === "export" && Array.isArray(deliveries) && deliveries.length ? deliveries : null, time: time ?? null, revision: Number.isFinite(revision) ? revision : null,
         project: typeof project === "string" && project ? project : null,   // the project it was asked for
+        sessions: new Set(),
         matte: kind === "scopes" && matte ? { clip: String(matte.clip), layer: matte.layer } : null,
         mask: kind === "scopes" && mask ? { clip: String(mask.clip) } : null,
         track: kind === "track" && track ? track : null,
@@ -143,6 +173,15 @@ function createExportJobs(opts) {
       return view(j);
     },
     get(id) { const j = jobs.get(id); return j ? view(j) : null; },
+    /** Whether a session may currently be bound to this server-owned export. */
+    isActiveExport,
+    /** Bind a server-created export session to its active export job. */
+    trackSession(jobId, sessionId) {
+      const j = jobs.get(jobId);
+      if (!isActiveExport(jobId) || typeof sessionId !== "string" || !sessionId) return false;
+      j.sessions.add(sessionId);
+      return true;
+    },
     /** What a tab needs to run the job (headless pages fetch it by id). */
     ticket(id) { const j = jobs.get(id); return j ? { id: j.id, kind: j.kind, range: j.range, profile: j.profile, delivery: j.delivery || null, deliveries: j.deliveries || null, name: j.name || null, time: j.time, revision: j.revision, project: j.project || null, matte: j.matte || null, mask: j.mask || null, track: j.track || null, transcribe: j.transcribe || null, image: !!j.image, status: j.status } : null; },
     /** First tab to claim a pending job runs it. */

@@ -107,6 +107,8 @@ big operation (cutting silences, snapping to the beat, reframing), and every
   right, swap) and **Normalize**: measure the selected clips (ITU-R BS.1770
   loudness or sample peak) and set their gain to hit −14 / −16 / −23 LUFS or
   −1 dBFS. Linked stems share one gain so a stereo pair stays balanced.
+  Agents select a stem's source channel with `props.audioChannel` (zero-based,
+  or `null` for the normal mix); clip patches reject misplaced top-level channels.
 - **Volume line, fades and crossfades** — every audio clip shows its volume as
   a line you drag; Ctrl/Cmd-click adds a keyframe, Alt-click removes one. Corner
   grips drag fades in and out, drawn with their real curve (constant power,
@@ -389,7 +391,8 @@ big operation (cutting silences, snapping to the beat, reframing), and every
   or in a headless Chrome / Edge the server starts, and returns the file path;
   `preset` and `delivery` pick and adjust a delivery preset; `name` names the
   file (only the name changes; not with `outputs`); `outputs` makes several
-  files in one go
+  files in one go. Failed or cancelled jobs promptly discard their own encoder
+  sessions; headless-browser failures retain exit details and a bounded stderr tail
 - **Save as** at the top of the Export dialog names the file; **Don't ask again**
   makes the Export button render straight away with the last settings
   (Settings → Ask before exporting brings the dialog back)

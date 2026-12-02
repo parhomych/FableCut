@@ -234,6 +234,14 @@
         } else target[k] = v;
       }
     };
+    const checkClipAudioChannel = (input, label) => {
+      if (!input || typeof input !== "object") return;
+      if (Object.hasOwn(input, "audioChannel"))
+        throw new Error(`${label}: top-level audioChannel is unsupported; use props.audioChannel`);
+      const channel = input.props?.audioChannel;
+      if (Object.hasOwn(input.props || {}, "audioChannel") && channel !== null && (!Number.isInteger(channel) || channel < 0))
+        throw new Error(`${label}: props.audioChannel must be null or a nonnegative integer`);
+    };
     // props.masks written wholesale (addClip / updateClip) is validated like setMask
     const checkMasks = (c, label) => {
       if (!c.props || c.props.masks == null) return;
@@ -314,6 +322,7 @@
           const c = op.clip;
           if (!c || !c.track || typeof c.start !== "number" || typeof c.duration !== "number")
             throw new Error("addClip needs clip{track, start, duration}");
+          checkClipAudioChannel(c, "addClip");
           c.id = c.id || "c_" + uid();
           if (proj.clips.some((x) => x.id === c.id)) throw new Error("addClip: duplicate clip id " + c.id);
           refuseLocked("addClip", lockedTracks().has(c.track) ? `track ${c.track} is locked` : null, op);
@@ -334,6 +343,7 @@
         case "updateClip": {
           const c = proj.clips.find((x) => x.id === op.id);
           if (!c) throw new Error("updateClip: no clip " + op.id);
+          checkClipAudioChannel(op.set, "updateClip");
           // Toggling the lock itself is always allowed — that's how you unlock.
           const onlyLock = Object.keys(op.set || {}).every((k) => k === "locked");
           if (!onlyLock) {

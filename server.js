@@ -684,6 +684,7 @@ const exportJobs = createExportJobs({
   keepProfile: (kind) => kind === "transcribe" ? path.join(ANALYSIS_DIR, "browser-profile") : null,
   broadcast,
   editors: () => sseClients.size,
+  cleanupSessions: (_jobId, ids) => { for (const id of ids) cleanupExport(id); },
 });
 
 /* Static file with HTTP Range support (required for <video> seeking) */
@@ -1388,14 +1389,24 @@ const server = http.createServer(async (req, res) => {
   if (p === "/api/export/begin" && req.method === "POST") {
     try {
       const opts = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+      if (opts.job != null && !exportJobs.isActiveExport(opts.job)) {
+        sendJSON(res, 409, { error: "no active export job for this session" });
+        return;
+      }
       const mode = opts.mode === "annexb" ? "annexb" : "jpeg";
       if (mode !== "annexb" && opts.profile) resolveProfile(opts.profile); // 400, not 500, on a bad id — even without ffmpeg
       if (!HAS_FFMPEG) { sendJSON(res, 400, { error: "ffmpeg not found on PATH" }); return; }
-      sendJSON(res, 200, await beginExport(opts.fps, opts.name, opts.profile, opts.hasAudio !== false, mode, opts));
+      const session = await beginExport(opts.fps, opts.name, opts.profile, opts.hasAudio !== false, mode, opts);
+      if (opts.job != null && !exportJobs.trackSession(opts.job, session.id)) {
+        cleanupExport(session.id);
+        sendJSON(res, 409, { error: "no active export job for this session" });
+        return;
+      }
+      sendJSON(res, 200, session);
     } catch (e) {
       // an unusable profile is the caller's problem, not a server fault
       const bad = /^Unknown encoding profile|was rejected by ffmpeg|ffmpeg rejected these settings|at most \d+ outputs|deliveries is empty|render each frame rate separately|export fps required|export width\/height required/.test(e.message || "");
-      sendJSON(res, bad ? 400 : 500, { error: String(e.message || e) });
+      sendJSON(res, e.code === 409 ? 409 : bad ? 400 : 500, { error: String(e.message || e) });
     }
     return;
   }

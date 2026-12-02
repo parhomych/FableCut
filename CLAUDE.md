@@ -436,6 +436,7 @@ These are quick looks. For real grading use `props.grade` (see "Color" below).
 |---|---|---|
 | `volume` | 1 | 0–2 (linear; animatable — fades, ducking) |
 | `gain` | 0 | clip gain in dB (−60…+24), applied **before** `volume`, so keyframes and fades ride on top. Set by Normalize. |
+| `audioChannel` | null | `props.audioChannel`: zero-based source channel for a linked stem; `null` keeps the normal channel mix. Use a nonnegative integer within the source channel count. `addClip` and `updateClip` reject top-level `audioChannel` and invalid prop values; unrelated edits to legacy clips are still allowed. |
 | `channelMode` | "stereo" | stereo · mono (L+R folded to one channel) · left · right (use one side) · swap (exchange L/R). Ignored on linked stems — `audioChannel` already picks their channel. |
 | `duck` | 0 | ducking in dB (≤ 0), multiplied into `volume`. Normally keyframed by Auto-duck (`keyframes.duck`), so the clip's own volume, keyframes and fades are untouched. |
 | `pan` | 0 | −1 (full left) … 0 (center) … +1 (full right). Linked stems default L `−1` / R `+1` / other `0`. Projects saved before pan migrate once on load (`panSchema`); keep `panSchema: 1` (and explicit `pan` on stems) when rewriting the document so a centered stem is not re-hard-panned. |
@@ -2503,7 +2504,7 @@ obvious cuts were missed, raise it if motion is being misread as cuts.
 - Fast / WebCodecs export (browser compositor → server ffmpeg):
   `GET /api/export/ffmpeg` → `{available}` · `GET /api/export/profiles[?detail=1]` →
   `{default, profiles, issues}` · `POST /api/export/begin`
-  `{fps,name,mode?,profile?,hasAudio?,pixelFormat?,width?,height?}` → `{id,mode,profile?,label,summary}`
+  `{fps,name,mode?,profile?,hasAudio?,pixelFormat?,width?,height?,job?}` → `{id,mode,profile?,label,summary}`
   (`fps` is required — pass `project.fps`, no server-side default;
   `mode` is `"jpeg"` (default, Fast) or `"annexb"` (WebCodecs H.264 elementary stream);
   jpeg **400** if `profile` is not a defined id, or if ffmpeg rejects its args in the dry run;
@@ -2521,6 +2522,11 @@ obvious cuts were missed, raise it if motion is being misread as cuts.
   (a ticket), `GET /api/export/job/ticket?id=`, `POST /api/export/job/claim?id=`
   (first tab wins, else 409), `POST /api/export/job/report?id=`
   `{progress} | {status:"done", src} | {status:"failed", error}` → `{cancel}`.
+  Job-driven Fast export passes its active export-job ID as `job` to `/api/export/begin`;
+  an invalid or inactive ID returns 409. Failure/cancellation immediately discards only
+  that job's encoder sessions; completed files and unrelated sessions are preserved.
+  A premature headless-browser exit includes its exit code/signal, when available,
+  and the last 8,192 characters of stderr for diagnosis.
 
 ## Recipes
 

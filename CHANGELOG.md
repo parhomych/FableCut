@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Audio clip patches reject misplaced top-level `audioChannel` and invalid
+  `props.audioChannel` values without blocking unrelated edits to legacy clips.
+- Failed/cancelled export jobs immediately discard only their own encoder sessions.
+  Premature headless-browser exits include exit code/signal and bounded stderr.
 - Claimed export jobs keep reporting during preparation, audio mixing and final
   checks without inventing frame progress. Reports are serialized, and a finite
   idle budget still lets genuinely stuck jobs expire.

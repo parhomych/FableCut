@@ -18215,11 +18215,13 @@ async function fastExport(opts = {}) {
         fps, duration: frames / fps,
         deliveries: deliveries.map((d) => ({ delivery: d.delivery, name: d.name || deliveryFileName(d.delivery, fps) })),
         canvasW: cv.w, canvasH: cv.h, region: cv.region, hasAudio: !!wav,
+        ...(job ? { job } : {}),
       } : {
         fps,
         name: opts.name || project.name.replace(/[^\w\- ]+/g, "") || "export",
         profile: profileId,
         hasAudio: !!wav,
+        ...(job ? { job } : {}),
       }),
       signal,
     }).then((r) => r.json()));
