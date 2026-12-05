@@ -33,6 +33,13 @@ const TRACK_SIZE_PRESETS = {
   m: { thumbs: true, hVideo: 44, hAudio: 32 },
   l: { thumbs: true, hVideo: 58, hAudio: 42 },
 };
+/* a finger needs taller lanes; empty ones shrink to a line (fitTrackHeights) */
+const TRACK_SIZE_PHONE = {
+  s: { hVideo: 36, hAudio: 32 },
+  m: { hVideo: 46, hAudio: 40 },
+  l: { hVideo: 58, hAudio: 50 },
+};
+const TRACK_H_EMPTY = 12;
 const TRACK_SIZE_KEY = "fablecut-track-size";
 const LAST_TRANS_KEY = { in: "fablecut-last-trans-in", out: "fablecut-last-trans-out" };
 const DEFAULT_LAST_TRANS = { type: "fade", duration: 1 };
@@ -1201,9 +1208,15 @@ function localTimeForMedia(c, mediaTarget) {
   return (i - 1 + frac) * step;
 }
 let toastTimer = null;
+/* A symbol that phones draw as a colour emoji. Desktop shows the character; the
+   compact layouts show the icon compact.css has under the same name. */
+const GLYPHS = { play: "▶", pause: "⏸", folder: "📁", browse: "📂", audio: "🎵", svg: "✨", image: "🖼", video: "🎞", sfx: "🔊", piece: "🧩", warn: "⚠", get: "⬇" };
+const glyph = (name) => `<span class="gx gx-${name}">${GLYPHS[name]}</span>`;
+/** On a phone or tablet the same hint in touch words ("tap" for "click"; compact.js has the list). */
+const touchWords = (s) => (self.FableCutCompact && monCompact() ? FableCutCompact.words(s) : s);
 function toast(msg) {
   if (!els.toast) return;
-  els.toast.textContent = msg;
+  els.toast.textContent = touchWords(msg);
   els.toast.classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => els.toast.classList.remove("show"), 3200);
@@ -1228,6 +1241,7 @@ async function connectServer() {
     if (!res.ok) throw 0;
     const data = await res.json();
     applyProject(data);
+    noteSaved();
     state.connected = true;
     els.projectName.textContent = project.name + "  ·  🟢 connected";
     runtime.projectId = res.headers.get("X-FableCut-Project");
@@ -1480,10 +1494,11 @@ function syncExportFrameSel() {
     return `<option value="${j}" ${sel ? "selected" : ""}>${a.label}</option>`;
   }).join("");
   if (ef && i < 0)
-    html += `<option value="custom" selected>Custom · ${ef.w}×${ef.h}</option>`;
+    html += `<option value="custom" selected>Custom · ${escapeHtml(ef.w)}×${escapeHtml(ef.h)}</option>`;
   els.exportFrameSel.innerHTML = html;
 }
 function applyProject(data, opts = {}) {
+  FableCutGuard.clean(data);   // a project can come from anywhere (doc-guard.js)
   // the Export dialog's music credits follow the timeline while it is open
   queueMicrotask(() => { if (!$("exportSetup")?.classList.contains("hidden")) syncExportCredits(); });
   if (state.compCtx && !opts.ctx && SeqLib.activeId(data) !== SeqLib.activeId(state.compCtx.root)) {
@@ -1610,28 +1625,79 @@ function scheduleSave() {
   clearTimeout(runtime.saveTimer);
   runtime.saveTimer = setTimeout(() => { runtime.saveTimer = null; runtime.saving = saveNow(); }, 400);
 }
-async function saveNow() {
-  project.revision++;
-  const body = JSON.stringify(projectJSON(), null, 2);
+/** What the disk holds, as this tab would write it: what differs from it later is the user's own unsaved edit. */
+function noteSaved(json = JSON.stringify(projectJSON()), rev = project.revision) { runtime.savedDoc = json; runtime.savedRev = rev; }
+/** The document as it is now when it holds an edit the disk doesn't have, else null. */
+function unsavedEdit() {
+  if (!runtime.savedDoc) return null;
+  const now = JSON.parse(projectText());
+  if (runtime.saveTimer || runtime.saveFailed) return now;
+  const was = JSON.parse(runtime.savedDoc);
+  was.revision = now.revision;
+  return FableCutMerge.same(JSON.parse(JSON.stringify(now)), was) ? null : now;
+}
+const SAVE_WAIT = 20000;
+/** project.json as it would be written now (a title style only previewed under the pointer left out). */
+function projectText(space) {
+  const f = () => JSON.stringify(projectJSON(), null, space);
+  return runtime.styleMenu && runtime.styleMenu.around ? runtime.styleMenu.around(f) : f();
+}
+/** Wait at most SAVE_WAIT for a request to the editor server. */
+function inTime(p) {
+  let wait;
+  return Promise.race([p, new Promise((_, no) => { wait = setTimeout(() => no(new Error("no answer")), SAVE_WAIT); })]).finally(() => clearTimeout(wait));
+}
+/** PUT project.json. Not answered in SAVE_WAIT counts as refused: the save queue goes on. Had the server taken it after
+ *  all, the next save carries the same revision, is refused, and merges with it. */
+function putProject(headers, body) { return inTime(fetch("/api/project", { method: "PUT", headers, body })); }
+/* One save at a time: a second one sent before the first is answered carries a higher revision, and would replace an
+   outside change the first was about to be refused for. A save not answered in 20 s counts as not saved (saveOnce). */
+function saveNow() { return inSaveLine(() => saveOnce()); }
+/** Run a write of project.json after the ones before it are answered (a job's save too). */
+function inSaveLine(fn) {
+  const before = runtime.saveLine;
+  const p = before ? before.then(fn, fn) : fn();
+  runtime.saveLine = p;
+  p.catch(() => { }).then(() => {
+    if (runtime.saveLine !== p) return;
+    runtime.saveLine = null;
+    if (runtime.pendingSync) syncFromServer();   // an outside change waited for the answer
+  });
+  return p;
+}
+async function saveOnce(tries = 0) {
+  runtime.saves = (runtime.saves || 0) + 1;
+  const rev = ++project.revision, behind = () => { if (project.revision === rev) project.revision--; };
+  const body = projectText(2), pid = runtime.projectId;
   try {
     const headers = { "Content-Type": "application/json" };
     if (runtime.projectId) headers["X-FableCut-Project"] = runtime.projectId;   // the project this edit belongs to
-    const res = await fetch("/api/project", { method: "PUT", headers, body });
+    const res = await putProject(headers, body);
     if (res.status === 409) {
-      // an external tool saved a newer revision while this change was pending
-      const loaded = await syncFromServer(true);
-      toast("Project was updated externally — your last change may need redoing.");
+      // an external tool saved a newer revision while this change was pending: both are kept, and saved together
+      runtime.saveFailed = true;
+      const loaded = await syncFromServer(true, { saving: true });
+      if (loaded === true && runtime.saveTimer) {
+        if (tries < 4) { clearTimeout(runtime.saveTimer); runtime.saveTimer = null; return await saveOnce(tries + 1); }
+        runtime.saveFailed = true;   // still refused: what was merged isn't on disk yet
+        return false;
+      }
+      if (loaded !== true) behind();   // still behind the disk: a higher number would let the next save replace what is there
       runtime.saveFailed = loaded !== true;
       return loaded === true;   // the newer document on disk is now what this tab shows
     }
     runtime.saveFailed = !res.ok;
+    if (!res.ok) behind();
+    else if (pid === runtime.projectId) noteSaved(body, rev);
     return res.ok;
-  } catch { runtime.saveFailed = true; return false; }
+  } catch { behind(); runtime.saveFailed = true; return false; }
 }
 /** Write a pending edit now (and wait for one in flight), e.g. before switching projects.
  *  False when that save did not land. */
 async function flushSave() {
   try { await runtime.saving; } catch { }
+  // and any write still in line (a job's save): each ends within SAVE_WAIT
+  for (let i = 0; i < 5 && runtime.saveLine; i++) { try { await runtime.saveLine; } catch { } }
   // a pending edit, or one whose last save did not land: send it (again) now
   if (runtime.saveTimer || runtime.saveFailed) { clearTimeout(runtime.saveTimer); runtime.saveTimer = null; runtime.saving = saveNow(); }
   try { return (await runtime.saving) !== false; } catch { return false; }
@@ -1759,30 +1825,52 @@ function listenSSE() {
    they compare equal and are skipped without any timing heuristics. Deferred
    during gestures/exports and re-run when they end (runtime.pendingSync). */
 /** True when the server's document was loaded (a later caller may rely on it). */
-async function syncFromServer(force) {
-  if (state.gesture || state.exporting) { runtime.pendingSync = true; return false; }
+/* An outside change also waits while a finger or mouse button is down and for a moment after a key in a text field:
+   it rebuilds what the user is holding. One that is held down without moving holds nothing up for long. */
+let pressedAt = 0, typedAt = -1e9, syncRetry = 0;
+window.addEventListener("pointerdown", () => { pressedAt = performance.now(); }, true);
+for (const ev of ["pointerup", "pointercancel", "blur"]) window.addEventListener(ev, () => { pressedAt = 0; }, true);
+window.addEventListener("input", (e) => { if (isTypingTarget(e.target)) typedAt = performance.now(); }, true);
+function handsOn() {
+  const now = performance.now();
+  return !!canvasDrag || !!runtime.styleMenu || (pressedAt > 0 && now - Math.max(pressedAt, lastActivity) < 4000) || now - typedAt < 700;
+}
+function holdSync(force) {
+  runtime.pendingSync = true;
+  if (force) runtime.pendingForce = true;
+  clearTimeout(syncRetry);
+  syncRetry = setTimeout(() => { if (runtime.pendingSync) syncFromServer(); }, 200);
+  return false;
+}
+async function syncFromServer(force, opts = {}) {
+  if (state.gesture || state.exporting) { runtime.pendingSync = true; if (force) runtime.pendingForce = true; return false; }
+  if (runtime.saveLine && !opts.saving) return holdSync(force);   // the answer to that save says what the disk holds
+  if (runtime.pendingForce) { force = true; runtime.pendingForce = false; }
   runtime.pendingSync = false;
   if (state.binTab === "templates") fetchSaved("templates").then(() => { if (state.binTab === "templates") renderTemplatesTab(); });
   else if (state.binTab !== "project" && state.binTab !== "shapes" && state.binTab !== "music") fetchLibrary(state.binTab).then(renderLibrary);
   fetchSaved("presets");
   loadLibraryFonts();
   fetchEncodeProfiles();
-  const seq = runtime.syncSeq = (runtime.syncSeq || 0) + 1;
+  const seq = runtime.syncSeq = (runtime.syncSeq || 0) + 1, saves = runtime.saves;
   try {
-    const res = await fetch("/api/project", { cache: "no-store" });
+    const res = await inTime(fetch("/api/project", { cache: "no-store" }));
     if (!res.ok) return;
-    const data = await res.json();
+    const data = await inTime(res.json());
+    if (!opts.saving && saves !== runtime.saves) return holdSync(force);   // a save went out meanwhile: this answer may be from before it
     if (seq !== runtime.syncSeq) return;   // a newer reload is on its way: this answer may be older than it
     if (!data || !Array.isArray(data.clips)) return;
     // another project was opened (the dashboard, another tab, an agent)
     const pid = res.headers.get("X-FableCut-Project");
     const switched = !!(pid && runtime.projectId && pid !== runtime.projectId);
+    if (!switched && (state.gesture || (!opts.now && handsOn()))) return holdSync(force);   // started while the answer was on its way, too
     if (switched && runtime.jobHold) { runtime.pendingSync = true; return false; }   // an agent's job is rendering this project
     if (pid && pid !== runtime.projectId && cmdk.pid && cmdkOpen()) closeCmdk(false);   // its results were for the other project
     if (pid) runtime.projectId = pid;
     if (switched) {
       onProjectSwitched();
       applyProject(data);
+      noteSaved();
       { // decoded audio is by file: keep what this project uses, free the rest
         const srcs = new Set(project.media.map((m) => m.src));
         for (const src of [...runtime.audioBufs.keys()]) if (!srcs.has(src)) runtime.audioBufs.delete(src);
@@ -1791,22 +1879,36 @@ async function syncFromServer(force) {
       syncCompCrumb();
       if (!pj.selfSwitch) toast(`Switched to “${project.name}”`);
       if (projectsOpen()) pjLoad();
-      await probeMissingMeta();
+      if (opts.saving) probeMissingMeta(); else await probeMissingMeta();   // a save waiting on this reload doesn't wait for files to load
       return true;
     }
     if (!force && (data.revision || 0) === (project.revision || 0)) return; // our own save
     // An edit from outside (an agent, another tab) on the open timeline becomes an undo step of its own,
     // so Ctrl+Z takes it back first instead of replaying an older step over it.
+    // an edit that isn't saved yet and the outside change: both are kept (doc-merge.js)
+    if (runtime.styleMenu) runtime.styleMenu.close();   // (a reload that can't wait: the style picker's preview goes, not the change)
+    const field = fieldInUse();   // where the cursor is, before committing a field redraws the panel
+    commitField();                // (its own undo step; the outside one below starts after it)
     const before = !state.compCtx && SeqLib.activeId(data) === SeqLib.activeId(project) ? undoSnapshot() : null;
     const mediaBefore = project.media;
-    let clash = false;
-    if (runtime.saveTimer) { // unsaved local edit vs. external write: external wins, tell the user
-      clearTimeout(runtime.saveTimer); runtime.saveTimer = null;
-      // the undo steps describe the discarded edit; replaying one would re-save over the external write
-      runtime.undo.length = 0; runtime.redo.length = 0;
-      clash = true;
-    }
+    const mine = unsavedEdit();
+    if (runtime.saveTimer) { clearTimeout(runtime.saveTimer); runtime.saveTimer = null; }
+    const sel = [...state.selIds], primary = state.selId;
     applyProject(data);
+    const base = mine && JSON.parse(runtime.savedDoc);
+    noteSaved();
+    let clashes = 0;
+    if (mine) {
+      const theirs = JSON.parse(runtime.savedDoc), both = FableCutMerge.merge(base, JSON.parse(JSON.stringify(mine)), theirs);
+      clashes = both.clashes;
+      if (!FableCutMerge.same(both.doc, theirs)) {
+        applyProject(both.doc);
+        setSelection(sel.filter((id) => getClip(id)), getClip(primary) ? primary : undefined);
+        scheduleSave();
+      }
+    }
+    if (field) field();
+    runtime.saveFailed = false;
     {
       const prevById = new Map((mediaBefore || []).map((m) => [m.id, m]));
       const activeSrcs = new Set(project.media.map((m) => m.src));
@@ -1819,16 +1921,37 @@ async function syncFromServer(force) {
     }
     const step = before && outsideEditStep(before, undoSnapshot(), mediaBefore, project.media);
     if (step) pushUndo(step);
-    if (clash) toast(step ? "The project was changed from outside while you were editing. Ctrl+Z puts your version back."
-      : "Project was updated externally — your last change may need redoing.");
+    if (clashes) toast("You and someone outside this tab changed the same thing. Yours was kept" + (step ? "; Ctrl+Z takes back the rest of their change." : "."));
     syncCompCrumb();   // the top bar shows the project's name
     // "Compare with now" was against the document before this change
     // (always: a comparison still on its way was made against the old document too)
     if (pj.verOf === runtime.projectId) { const had = pj.verDiff.size; pjDropDiffs(); if (had && projectsOpen()) renderProjectGrid(); }
-    await probeMissingMeta();
+    if (opts.saving) probeMissingMeta(); else await probeMissingMeta();   // a save waiting on this reload doesn't wait for files to load
     return true;
   } catch { }
   return false;
+}
+/** A field in the Inspector typed into but not committed (some take a value only on change): committed now, so a
+ *  merge counts it as the user's edit instead of redrawing it away. */
+function commitField() {
+  const el = document.activeElement;
+  if (el && isTypingTarget(el) && els.inspector.contains(el) && "defaultValue" in el && el.value !== el.defaultValue)
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+}
+/** The Inspector's field with the cursor in it: what puts it back there after the panel was redrawn. Without it the
+ *  next letter typed would be a shortcut. */
+function fieldInUse() {
+  const el = document.activeElement, id = state.selId, all = () => [...els.inspector.querySelectorAll("input, textarea, select")];
+  const at = el && isTypingTarget(el) ? all().indexOf(el) : -1;
+  if (at < 0) return null;
+  let from = null, to = null;
+  try { from = el.selectionStart; to = el.selectionEnd; } catch { }
+  return () => {
+    const next = all()[at];
+    if (state.selId !== id || !next || next.tagName !== el.tagName || next.dataset.k !== el.dataset.k || next.id !== el.id) return;
+    next.focus({ preventScroll: true });
+    try { if (from != null) next.setSelectionRange(from, to); } catch { }
+  };
 }
 /** Populate a media entry's duration/dimensions (and cache preview assets) by
  * dispatching on kind: svg loads its markup, image loads for width/height,
@@ -1988,6 +2111,14 @@ function mediaKindFromFile(file) {
   if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"].includes(ext)) return "image";
   return null;
 }
+/** Why a file can't be used here, in words a person can act on. */
+function importWhy(file, kind) {
+  const ext = (/\.([a-z0-9]+)$/i.exec(file.name) || [])[1] || "";
+  if (/^hei[cf]$/i.test(ext) || /hei[cf]/i.test(file.type || "")) return "a HEIC photo, which this browser can't read. Save or share it as JPEG, or set the camera to JPEG";
+  if (!kind) return `the editor doesn't know this type${ext ? ` (.${ext.toLowerCase()})` : ""}`;
+  if (kind === "video") return "this browser can't play it. Camera clips are often HEVC (H.265): set the camera to H.264 (“Most compatible”), or convert this one";
+  return "the file can't be read";
+}
 async function importFiles(fileList) {
   const files = [...fileList];
   if (!files.length) return [];
@@ -1995,14 +2126,20 @@ async function importFiles(fileList) {
     ? runtime.importFolderId : null;
   runtime.importFolderId = null;
   let added = 0, skipped = 0;
-  const addedMedia = [], gen = runtime.projectGen;
+  const addedMedia = [], gen = runtime.projectGen, notes = [];   // notes: what to know about a file (left out, or no picture)
+  const tell = (i, name) => window.dispatchEvent(new CustomEvent("fablecut:importing", { detail: { i, n: files.length, name, notes: i < files.length ? [] : notes } }));
   for (const file of files) {
+    tell(files.indexOf(file), file.name);
     const kind = mediaKindFromFile(file);
-    if (!kind) { skipped++; continue; }
+    if (!kind) { skipped++; notes.push({ name: file.name, why: importWhy(file, null) }); continue; }
     let src, transient = false;
     if (state.connected) {
       try {
         const res = await fetch("/api/upload?name=" + encodeURIComponent(file.name), { method: "POST", body: file });
+        if (res.status === 507) {   // no room for it: a clip that lives only in this tab would be lost with it
+          notes.push({ name: file.name, why: (await res.json().catch(() => ({}))).error || "there is no room left to store it" });
+          skipped++; continue;
+        }
         if (!res.ok) throw new Error("upload " + res.status);
         src = (await res.json()).src;
       } catch { src = URL.createObjectURL(file); transient = true; }
@@ -2014,7 +2151,8 @@ async function importFiles(fileList) {
       await loadMediaMetadata(m);
       if (kind === "video") grabThumb(m).catch(() => { });
       ensureWave(m);
-    } catch { skipped++; continue; }
+    } catch { skipped++; notes.push({ name: file.name, why: importWhy(file, kind) }); continue; }
+    if (kind === "video" && !m.width && m.duration > 0) notes.push({ name: file.name, why: "only its sound can be used: " + importWhy(file, kind) });
     if (gen !== runtime.projectGen) { toast("Import stopped: another project was opened. The uploaded files are in media/"); break; }
     project.media.push(m);
     addedMedia.push(m);
@@ -2026,6 +2164,8 @@ async function importFiles(fileList) {
     toast("Couldn't import — unsupported or unreadable file type");
   else if (skipped)
     toast(`Imported ${added}, skipped ${skipped}`);
+  tell(files.length, "");
+  if (added) window.dispatchEvent(new CustomEvent("fablecut:imported", { detail: { media: addedMedia, gen } }));
   return addedMedia;
 }
 
@@ -2114,7 +2254,7 @@ function renderBin() {
   if (mediaOffline.size && binView.filter !== "offline") {
     const warn = document.createElement("div");
     warn.className = "bin-filterbar bin-offline-bar";
-    warn.innerHTML = `<span>⚠ ${mediaOffline.size} file${mediaOffline.size === 1 ? " is" : "s are"} offline</span>
+    warn.innerHTML = `<span>${glyph("warn")} ${mediaOffline.size} file${mediaOffline.size === 1 ? " is" : "s are"} offline</span>
       <button type="button" class="btn tiny" data-show>Show</button><button type="button" class="btn tiny accent" data-relink>Relink…</button>`;
     warn.querySelector("[data-show]").addEventListener("click", () => setBinFilter("offline"));
     warn.querySelector("[data-relink]").addEventListener("click", () => openRelinkDialog());
@@ -2182,7 +2322,7 @@ function renderBin() {
     item.dataset.mediaId = m.id;
     item.style.setProperty("--bin-depth", flat ? 0 : depth);
     const aux = runtime.mediaAux.get(m.id) || {};
-    const icon = mediaKindIcon(m.kind, "🎞");
+    const icon = mediaKindIcon(m.kind, "video");
     const thumbSrc = aux.thumb || (m.kind === "image" || m.kind === "svg" ? m.src : null);
     const uses = ctx.usage.get(m.id) || 0;
     const folder = flat && m.folderId ? getFolder(m.folderId) : null;
@@ -2207,12 +2347,13 @@ function renderBin() {
           <div class="bin-sub">${offline ? `<span class="bin-offline" title="The file is missing — right-click → Relink…">OFFLINE</span> ` : ""}${escapeHtml(sub)}</div>
           ${m.tags && m.tags.length ? `<div class="bin-tags">${m.tags.map((t) => `<span class="bin-tag">#${escapeHtml(t)}</span>`).join("")}</div>` : ""}
         </div>
+        <button type="button" class="btn tiny bin-add" title="Add at the playhead" aria-label="Add at the playhead">＋</button>
         <div class="bin-side">${favHtml}${usesHtml}${proxyBadgeHtml(m)}</div>
         <span class="bin-del" title="Remove (and its clips)">✕</span>`;
     }
     const thumbEl = item.querySelector(".bin-thumb");
     if (thumbSrc) thumbEl.style.backgroundImage = `url(${JSON.stringify(thumbSrc)})`;
-    else thumbEl.textContent = icon;
+    else thumbEl.innerHTML = icon;
     const nameEl = item.querySelector(".bin-name");
     nameEl.textContent = m.name;
     item.title = [m.name, offline ? "⚠ Offline: " + decodeURIComponent(String(m.src).split("?")[0]) + " is missing — right-click → Relink…" : "", MediaLib.describe(m), m.tags && m.tags.length ? m.tags.map((t) => "#" + t).join(" ") : ""].filter(Boolean).join("\n");
@@ -2247,6 +2388,7 @@ function renderBin() {
       if (getSetting("linkSelect")) flashMonitorAttention();
     });
     item.addEventListener("contextmenu", (e) => { e.preventDefault(); e.stopPropagation(); showMediaMenu(e.clientX, e.clientY, m); });
+    item.querySelector(".bin-add")?.addEventListener("click", (e) => { e.stopPropagation(); addClipFromMedia(m); });
     item.querySelector(".bin-fav").addEventListener("click", (e) => { e.stopPropagation(); setMediaFavorite([m.id], !m.favorite); });
     item.querySelector(".bin-uses").addEventListener("click", (e) => {
       e.stopPropagation();
@@ -2270,7 +2412,7 @@ function renderBin() {
       const count = mediaInFolder(f.id).length + folderChildren(f.id).length;
       row.innerHTML = `
         <button type="button" class="bin-folder-twist" title="${f.open ? "Collapse" : "Expand"}" aria-expanded="${f.open}">${f.open ? "▼" : "▶"}</button>
-        <span class="bin-folder-icon">📁</span>
+        <span class="bin-folder-icon">${glyph("folder")}</span>
         <span class="bin-folder-name"></span>
         <span class="bin-folder-count">${count}</span>
         <button type="button" class="bin-folder-add" title="New subfolder">+</button>
@@ -2607,6 +2749,7 @@ function showMediaMenu(x, y, m) {
     toast(`Added ${m.name} to the collection “${col.name}”`);
   }, { placeholder: "Selects, Interviews…", ok: "Create" }));
   sep();
+  if (monCompact() && project.folders.length) item("Move to folder…", () => FableCutCompact.moveToFolder(x, y, m.folderId || null, (id) => moveMediaToFolder(m.id, id)));
   item("Remove from project", () => removeMediaFromBin(m));
   document.body.appendChild(menu);
   menu.id = "trackCtxMenu";
@@ -2691,6 +2834,7 @@ function goToPlacement(p) {
 /* Reveal in project: show a clip's media (or comp) in the Project bin. */
 function revealInProject(c) {
   const id = c.kind === "comp" ? null : c.mediaId;
+  if (self.FableCutCompact && monCompact()) FableCutCompact.openSheet("media");
   if (state.binTab !== "project") setBinTab("project");
   let sel;
   if (id) {
@@ -3186,12 +3330,12 @@ function libKind(name) {
   if (IMAGE_EXT.test(name)) return "image";
   return null;
 }
-/** Emoji shown for a bin/library item without a thumbnail preview. `other` is
+/** Symbol (markup) shown for a bin/library item without a thumbnail preview. `other` is
  * the fallback for kinds not explicitly mapped here (image/svg items always
  * render a real thumbnail in both callers, so their icon is never actually
  * shown). Shared by renderBin and renderLibrary. */
 function mediaKindIcon(kind, other) {
-  return kind === "audio" ? "🎵" : kind === "svg" ? "✨" : kind === "image" ? "🖼" : kind === "video" ? "🎞" : other;
+  return glyph(["audio", "svg", "image", "video"].includes(kind) ? kind : other);
 }
 /* Find-or-create the project media entry for a library file (dedup by src). */
 function mediaForLibraryItem(f) {
@@ -3225,18 +3369,18 @@ function toggleSfxPreview(f, btn) {
   const cur = runtime.sfxPreview;
   if (cur && cur.dataset.src === f.src && !cur.paused) {
     cur.pause();
-    btn.textContent = "▶";
+    btn.innerHTML = glyph("play");
     return;
   }
   if (cur) { cur.pause(); }
   musicPreviewStop();
-  els.libList.querySelectorAll(".music-play").forEach((b) => (b.textContent = "▶"));
-  els.libList.querySelectorAll(".lib-play").forEach((b) => (b.textContent = "▶"));
+  els.libList.querySelectorAll(".music-play").forEach((b) => (b.innerHTML = glyph("play")));
+  els.libList.querySelectorAll(".lib-play").forEach((b) => (b.innerHTML = glyph("play")));
   const a = new Audio(f.src);
   a.dataset.src = f.src;
-  a.onended = () => { btn.textContent = "▶"; };
+  a.onended = () => { btn.innerHTML = glyph("play"); };
   a.play().catch(() => toast("Couldn't play " + f.name));
-  btn.textContent = "⏸";
+  btn.innerHTML = glyph("pause");
   runtime.sfxPreview = a;
 }
 function renderLibrary() {
@@ -3255,7 +3399,7 @@ function renderLibrary() {
     els.libList.appendChild(head);
   } else if (!files.length) {
     els.libList.innerHTML = `<div class="bin-empty">
-      <div class="bin-empty-icon">${dir === "sfx" ? "🔊" : dir === "svg" ? "✨" : "🧩"}</div>
+      <div class="bin-empty-icon">${glyph(dir === "sfx" ? "sfx" : dir === "svg" ? "svg" : "piece")}</div>
       <p>No assets yet.</p>
       <p class="hint">Drop files into<br><b>library/${dir}/</b><br>— this list live-updates.</p></div>`;
     return;
@@ -3266,18 +3410,18 @@ function renderLibrary() {
     item.className = "bin-item lib-item";
     item.draggable = true;
     const visual = kind === "image" || kind === "svg";
-    const icon = mediaKindIcon(kind, "🧩");
+    const icon = mediaKindIcon(kind, "piece");
     item.innerHTML = `
       <div class="bin-thumb${kind === "svg" ? " svg" : ""}"></div>
       <div class="bin-meta">
         <div class="bin-name"></div>
         <div class="bin-sub">${(f.size / 1024).toFixed(0)} KB</div>
       </div>
-      ${dir === "sfx" ? `<button class="btn tiny lib-play" title="Preview">▶</button>` : ""}
+      ${dir === "sfx" ? `<button class="btn tiny lib-play" title="Preview">${glyph("play")}</button>` : ""}
       <button class="btn tiny accent lib-add" title="Add at playhead">＋</button>`;
     const thumbEl = item.querySelector(".bin-thumb");
     if (visual) thumbEl.style.backgroundImage = `url(${JSON.stringify(f.src)})`;
-    else thumbEl.textContent = icon;
+    else thumbEl.innerHTML = icon;
     const nameEl = item.querySelector(".bin-name");
     nameEl.textContent = f.name;
     nameEl.title = f.rel || f.name;
@@ -3370,17 +3514,17 @@ async function musicSearch(kind, more) {
 }
 function musicTogglePreview(t, btn) {
   if (musicPreview && musicPreview.id === t.id) {
-    musicPreviewStop(); btn.textContent = "▶"; return;
+    musicPreviewStop(); btn.innerHTML = glyph("play"); return;
   }
   musicPreviewStop();
   if (runtime.sfxPreview) runtime.sfxPreview.pause();
-  els.libList.querySelectorAll(".music-play, .lib-play").forEach((b) => (b.textContent = "▶"));
+  els.libList.querySelectorAll(".music-play, .lib-play").forEach((b) => (b.innerHTML = glyph("play")));
   const a = new Audio(t.url);
   // the list may have been redrawn since: reset whichever ▶ buttons are on screen now
   const done = () => {
     if (!musicPreview || musicPreview.audio !== a) return;   // stopped or replaced meanwhile
     musicPreview = null;
-    els.libList.querySelectorAll(".music-play").forEach((b) => (b.textContent = "▶"));
+    els.libList.querySelectorAll(".music-play").forEach((b) => (b.innerHTML = glyph("play")));
   };
   a.onended = done;
   a.play().catch((e) => {
@@ -3388,7 +3532,7 @@ function musicTogglePreview(t, btn) {
     done();
     toast("Couldn't play " + t.title);
   });
-  btn.textContent = "⏸";
+  btn.innerHTML = glyph("pause");
   musicPreview = { id: t.id, audio: a };
 }
 /** Download a track into media/ and register it with its licence; place = add at the playhead too. */
@@ -3539,13 +3683,13 @@ function appendOnlineSearch(kind, focus) {
     item.className = "bin-item lib-item music-item";
     const busy = musicImporting.has(t.id);
     item.innerHTML = `
-      <button type="button" class="btn tiny music-play" title="Preview">${musicPreview && musicPreview.id === t.id ? "⏸" : "▶"}</button>
+      <button type="button" class="btn tiny music-play" title="Preview">${glyph(musicPreview && musicPreview.id === t.id ? "pause" : "play")}</button>
       <div class="bin-meta">
         <div class="bin-name"></div>
         <div class="bin-sub"></div>
         <div class="music-lic"></div>
       </div>
-      <button type="button" class="btn tiny music-get" title="Import into the Project bin"${busy ? " disabled" : ""}>${busy ? "…" : "⬇"}</button>
+      <button type="button" class="btn tiny music-get" title="Import into the Project bin"${busy ? " disabled" : ""}>${busy ? "…" : glyph("get")}</button>
       <button type="button" class="btn tiny accent lib-add" title="Import and add at the playhead"${busy ? " disabled" : ""}>＋</button>`;
     item.querySelector(".bin-name").textContent = t.title;
     item.querySelector(".bin-name").title = t.title + (t.tags.length ? "\n#" + t.tags.join(" #") : "");
@@ -3653,8 +3797,8 @@ async function pjLoad() {
     const res = await fetch("/api/projects?archived=" + (pj.view === "archived" ? "only" : "exclude"), { cache: "no-store" });
     if (!res.ok) throw new Error();
     const data = await res.json();
-    pj.list = data.projects || [];
-    pj.templates = data.templates || [];
+    pj.list = FableCutGuard.clean(data.projects || []);
+    pj.templates = FableCutGuard.clean(data.templates || []);
     // syncFromServer owns runtime.projectId: it resets undo, comp and Source on a switch.
     // On first use the list has just given the shown project.json its id: adopt it, if
     // project.json is still the document this tab shows.
@@ -3905,7 +4049,7 @@ async function pjLoadVersions() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error);
     if (!current()) return;
-    pj.versions = data.versions || [];
+    pj.versions = FableCutGuard.clean(data.versions || []);
   } catch (e) {
     if (!current()) return;
     pj.versions = []; toast("Versions: " + (e.message || "couldn't read them"));
@@ -4435,7 +4579,8 @@ function addClipFromMedia(m, trackId, at) {
   // plant a stereo placeholder now (so the drop isn't picture-only, and so the
   // next pushUndo snapshot includes the AV link); reconcileAudioChannels upgrades
   // or trims once decodeAudioData reports the real count.
-  if (kind === "video") {
+  // A file known to have no audio stream (a screen recording, a time-lapse) gets none.
+  if (kind === "video" && m.audioChannels !== 0) {
     c.props.volume = 0;
     c.linkGroup = "lg_" + uid();
     const nCh = m.channels > 0 ? m.channels : 2;
@@ -4491,7 +4636,7 @@ function insertSourceAtPlayhead() {
   if (state.playing) pause();
   if (state.source.playing) pauseSource();
   pushUndo();
-  const { clip: c, at } = EDIT.insertAt(m, inn, duration, state.time);
+  const { clip: c, at } = EDIT.insertAt(m, inn, duration, state.time, m.audioChannels === 0 ? 0 : undefined);
   if (c) selectClip(c.id);
   state.time = +(at + duration).toFixed(4);
   state.dirtyTimeline = true;
@@ -4518,7 +4663,7 @@ function replaceSourceAtPlayhead() {
   if (state.playing) pause();
   if (state.source.playing) pauseSource();
   pushUndo();
-  const { clip: c, at } = EDIT.overwriteAt(m, inn, duration, state.time);
+  const { clip: c, at } = EDIT.overwriteAt(m, inn, duration, state.time, m.audioChannels === 0 ? 0 : undefined);
   pruneSelection();
   if (c) selectClip(c.id);
   state.time = +(at + duration).toFixed(4);
@@ -4714,7 +4859,14 @@ function openStylePicker(anchor, c) {
   menu.style.left = Math.round(Math.min(r.left, innerWidth - 220)) + "px";
   menu.style.top = Math.round(Math.min(r.bottom + 4, innerHeight - 340)) + "px";
   document.body.appendChild(menu);
-  runtime.styleMenu = { close };
+  // what is saved or merged meanwhile is the clip as it was: a style under the pointer isn't an edit until it is clicked
+  const around = (fn) => {
+    if (committed) return fn();
+    const p = c.props, s = c.styleName;
+    c.props = snap.props; c.styleName = snap.styleName;
+    try { return fn(); } finally { c.props = p; c.styleName = s; }
+  };
+  runtime.styleMenu = { close, around };
 }
 function closeStylePicker() { if (runtime.styleMenu) runtime.styleMenu.close(); }
 /* Swap a clip's source media in place: position, trim, keyframes, transitions,
@@ -4793,7 +4945,7 @@ function openMediaPicker(anchor, c) {
   menu.className = "style-menu";
   const browse = document.createElement("div");
   browse.className = "style-opt media-opt";
-  browse.textContent = "📂 Browse file…";
+  browse.innerHTML = glyph("browse") + " Browse file…";
   browse.addEventListener("click", () => {
     close();
     pickReplacementFile(c);
@@ -4949,6 +5101,7 @@ function gapSearchRange() {
   return { t0: 0, t1: Math.max(projDur(), 0) };
 }
 function ensurePlayheadVisible() {
+  if (tlCentred()) return;   // it always is
   const px = state.time * state.pps, sc = els.timelineScroll;
   if (!sc) return;
   if (px < sc.scrollLeft || px > sc.scrollLeft + sc.clientWidth - 40) {
@@ -5251,7 +5404,28 @@ els.timelineScroll.addEventListener("scroll", () => {
   const inner = $("trackHeadInner");
   if (inner) inner.style.transform = `translateY(${-els.timelineScroll.scrollTop}px)`;
 });
+/* On a phone scrolling the timeline is scrubbing it: a finger hides what it
+   points at, so the playhead never has to be grabbed. 0:00 sits at the left edge
+   (TL_LEFT clears the track letters); as time goes on the playhead drifts to the
+   middle (tlHeadX) and stays there, so there is no empty half screen before the
+   first clip and the clips always follow the finger. Every conversion between
+   clientX and a time goes through tlX(); elsewhere that is plain scrollLeft. */
+const TL_LEFT = 46, TL_DRIFT = 1 / 3;   // px on screen per px of timeline until the middle is reached
+const TL_LEFT_TABLET = 24;              // room for the left trim grip of a clip at 0:00
+const tlCentred = () => typeof FableCutLayout !== "undefined" && FableCutLayout.mode === "phone";
+const tlPad = () => (tlCentred() ? TL_LEFT : typeof FableCutLayout !== "undefined" && FableCutLayout.mode === "tablet" ? TL_LEFT_TABLET : 0);
+const tlX = () => els.timelineScroll.scrollLeft - tlPad();
+const tlHeadX = (u) => Math.min(els.timelineScroll.clientWidth / 2, TL_LEFT + u * TL_DRIFT);   // u = time × pps
+/** A finger moved the clips dx px to the left: the time that puts the playhead at. */
+function scrubTimeline(dx) {
+  const u = state.time * state.pps, mid = els.timelineScroll.clientWidth / 2, left = u - tlHeadX(u) + dx;
+  let next = (left + TL_LEFT) / (1 - TL_DRIFT);
+  if (TL_LEFT + next * TL_DRIFT > mid) next = left + mid;
+  setTime(next / state.pps);
+  followCentre();
+}
 function contentWidth() {
+  if (tlCentred()) return projDur() * state.pps + els.timelineScroll.clientWidth / 2;   // the last frame can reach the middle
   const minSec = (els.timelineScroll.clientWidth || 800) / state.pps;
   return Math.max(projDur() + TIMELINE_PAD_SEC, minSec) * state.pps;
 }
@@ -5331,7 +5505,7 @@ function clipKeyframesHtml(c) {
   for (const { t, keys } of groups) {
     if (t < -1e-6 || t > c.duration + 1e-6) continue;
     const pct = Math.max(0, Math.min(100, (t / c.duration) * 100));
-    const label = keys.join(", ") + " @ " + fmt(c.start + t);
+    const label = escapeHtml(keys.join(", ") + " @ " + fmt(c.start + t));
     const badge = keys.length > 1 ? `<span class="clip-kf-n">${keys.length}</span>` : "";
     const multi = keys.length > 1 ? " multi" : "";
     html += `<div class="clip-kf${multi}" style="left:${pct}%" data-t="${t}" title="${label}">${badge}</div>`;
@@ -5339,8 +5513,10 @@ function clipKeyframesHtml(c) {
   return html + `</div>`;
 }
 function rebuildClips() {
-  const w = contentWidth();
+  fitTrackHeights();
+  const w = contentWidth(), pad = tlPad();
   els.tracksContent.style.width = w + "px";
+  els.tracksContent.style.marginLeft = pad ? pad + "px" : "";
   els.ruler.style.width = els.timelineScroll.clientWidth + "px";
   for (const row of els.tracks.children) row.innerHTML = "";
   const matted = project.clips.map((x) => [x, clipMatte(x)]).filter(([, m]) => m);
@@ -5789,7 +5965,7 @@ function drawRuler() {
   if (rulerWorker) {
     rulerWorker.postMessage({
       type: "draw", w, h, dpr,
-      sl: els.timelineScroll.scrollLeft, pps: state.pps,
+      sl: tlX(), pps: state.pps,
       markers: project.markers, markerColors: MARKER_COLORS,
       inPoint: project.inPoint, outPoint: project.outPoint,
       time: state.time, fps: projectFps(),
@@ -5806,7 +5982,7 @@ function drawRulerMainThread(w, h, dpr) {
   const g = cv.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
-  const sl = els.timelineScroll.scrollLeft, pps = state.pps;
+  const sl = tlX(), pps = state.pps;
   const steps = [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300];
   const step = steps.find((s) => s * pps >= 70) || 600;
   const minor = step / 5;
@@ -5974,7 +6150,7 @@ function openSnapMenu(anchor) {
 /* ── Pointer interactions on timeline ── */
 function timeAtEvent(e) {
   const rect = els.timelineScroll.getBoundingClientRect();
-  return clamp((e.clientX - rect.left + els.timelineScroll.scrollLeft) / state.pps, 0, 1e6);
+  return clamp((e.clientX - rect.left + tlX()) / state.pps, 0, 1e6);
 }
 function trackAtEvent(e) {
   for (const row of els.tracks.children) {
@@ -6015,8 +6191,9 @@ function showTrimReadout(ev, text) {
     document.body.appendChild(el);
   }
   el.textContent = text;
-  el.style.left = ev.clientX + 14 + "px";
-  el.style.top = ev.clientY + 18 + "px";
+  const finger = ev.pointerType === "touch";
+  el.style.left = ev.clientX + (finger ? -40 : 14) + "px";
+  el.style.top = ev.clientY + (finger ? -74 : 18) + "px";
   el.hidden = false;
 }
 function hideTrimReadout() { if (runtime.trimReadout) runtime.trimReadout.hidden = true; }
@@ -6111,7 +6288,8 @@ els.tracksContent.addEventListener("contextmenu", (e) => {
   e.preventDefault();
   showClipCtxMenu(e.clientX, e.clientY, c);
 });
-els.tracksContent.addEventListener("pointerdown", (e) => {
+/* (named: touch.js calls it once a finger's gesture is known to be an edit) */
+function timelinePointerDown(e) {
   if (e.button !== 0) return;
   // Clicking the timeline should release inspector text fields so shortcuts (z, s, …) work
   if (isTypingTarget(document.activeElement) && els.inspector.contains(document.activeElement))
@@ -6171,7 +6349,8 @@ els.tracksContent.addEventListener("pointerdown", (e) => {
   const mode = onHandle ? (edge === "l" ? "trim-l" : "trim-r") : "move";
   // a plain click (no drag) on a multi-selection collapses it to that clip on release
   startClipGesture(e, c, mode, !additive && state.selIds.size > 1);
-});
+}
+els.tracksContent.addEventListener("pointerdown", timelinePointerDown);
 
 els.tracksContent.addEventListener("dblclick", (e) => {
   const clipDiv = e.target.closest(".clip");
@@ -6410,9 +6589,10 @@ function startScrub(e) {
 /* Marker under a ruler pointer event: the diamond row at the bottom, ±6 px. */
 function markerAtRulerEvent(e) {
   const r = els.ruler.getBoundingClientRect();
-  if (e.clientY - r.top < RULER_H - 13) return null;
-  const x = e.clientX - els.timelineScroll.getBoundingClientRect().left + els.timelineScroll.scrollLeft;
-  let best = null, bd = 6;
+  const finger = e.pointerType === "touch";
+  if (!finger && e.clientY - r.top < RULER_H - 13) return null;
+  const x = e.clientX - els.timelineScroll.getBoundingClientRect().left + tlX();
+  let best = null, bd = finger ? 16 : 6;
   for (const m of project.markers || []) {
     const d = Math.abs(m.t * state.pps - x);
     if (d <= bd) { bd = d; best = m; }
@@ -6600,6 +6780,7 @@ function seekToMarker(m) {
 }
 /* Scroll the timeline so time t is on screen (no-op when it already is). */
 function revealTime(t) {
+  if (tlCentred()) return;   // the view follows the playhead
   const sc = els.timelineScroll, px = t * state.pps;
   if (px < sc.scrollLeft || px > sc.scrollLeft + sc.clientWidth - 40)
     sc.scrollLeft = Math.max(0, px - sc.clientWidth / 3);
@@ -6812,18 +6993,20 @@ function setZoom(pps, anchorClientX) {
   const scroller = els.timelineScroll;
   const rect = scroller.getBoundingClientRect();
   const ax = anchorClientX != null ? anchorClientX - rect.left : rect.width / 2;
-  const tAtAnchor = (scroller.scrollLeft + ax) / state.pps;
+  const tAtAnchor = (tlX() + ax) / state.pps;
   state.pps = clamp(pps, ZOOM_MIN, ZOOM_MAX);
   els.zoomSlider.value = state.pps;
   state.dirtyTimeline = true;
   rebuildClips();
-  scroller.scrollLeft = Math.max(0, tAtAnchor * state.pps - ax);
+  if (tlCentred()) { followCentre(); return; }   // zooms around the playhead
+  scroller.scrollLeft = Math.max(0, tAtAnchor * state.pps - ax + tlPad());
 }
 /* Fit clip content into 95% of the viewport, then scroll to the start.
    TIMELINE_PAD_SEC is scroll room added by contentWidth(), not part of the fit. */
 function zoomToFit() {
-  const w = els.timelineScroll.clientWidth || 800;
+  const w = (els.timelineScroll.clientWidth || 800) - tlPad();
   const span = Math.max(projDur(), 1);
+  if (tlCentred()) setTime(0);   // the view follows the playhead: all of it shows from the start
   setZoom((TIMELINE_FIT_FILL * w) / span);
   els.timelineScroll.scrollLeft = 0;
 }
@@ -6853,8 +7036,9 @@ function zoomToRange(t0, t1) {
   els.zoomSlider.value = pps;
   rebuildClips();
   const center = (t0 + t1) / 2;
-  const maxScroll = Math.max(0, contentWidth() - w);
-  els.timelineScroll.scrollLeft = clamp(center * pps - w / 2, 0, maxScroll);
+  if (tlCentred()) { setTime(center); followCentre(); return; }
+  const maxScroll = Math.max(0, contentWidth() + tlPad() - w);
+  els.timelineScroll.scrollLeft = clamp(center * pps + tlPad() - w / 2, 0, maxScroll);
 }
 els.zoomSlider.addEventListener("input", () => setZoom(+els.zoomSlider.value));
 $("btnZoomFit").addEventListener("click", zoomToFit);
@@ -6950,6 +7134,7 @@ function clipStatusBar(c) {
     `</div>`;
 }
 function renderInspector(lite) {
+  if (!lite) window.dispatchEvent(new Event("fablecut:selection"));   // the compact tool bar follows it
   if (colorState.open && !lite) renderColorPage();
   const c = getClip(state.selId);
   if (!c) {
@@ -7004,19 +7189,19 @@ function renderInspector(lite) {
   };
   let html = (state.selIds.size > 1
     ? `<div class="insp-multi">${state.selIds.size} clips selected — drag moves them together, Del deletes all. Fields below edit the primary (white-outlined) clip.</div>`
-    : "") + clipStatusBar(c) + `<div class="insp-section"><h3>Clip — ${c.kind}</h3>
+    : "") + clipStatusBar(c) + `<div class="insp-section"><h3>Clip — ${escapeHtml(c.kind)}</h3>
     ${row("Name", `<input type="text" data-k="name" value="${escapeHtml(c.name || "")}">`)}
     ${c.mediaId ? row("Source", `<button type="button" class="btn tiny style-picker-btn" data-media-open title="Replace this clip's media — keeps position, trim, keyframes and effects">${escapeHtml((getMedia(c.mediaId) || {}).name || "Missing media")} ▾</button>`) : ""}
     ${row("Start (s)", `<input type="number" data-k="start" step="0.01" value="${c.start.toFixed(2)}">`)}
     ${row("Length (s)", `<input type="number" data-k="duration" step="0.01" value="${c.duration.toFixed(2)}">`)}
   </div>`;
   const sel = (label, k, opts, cur) => row(label,
-    `<select data-k="${k}">${opts.map((o) => `<option value="${o}" ${String(o) === String(cur) ? "selected" : ""}>${o}</option>`).join("")}</select>`, k);
+    `<select data-k="${k}">${opts.map((o) => `<option value="${escapeHtml(o)}" ${String(o) === String(cur) ? "selected" : ""}>${escapeHtml(o)}</option>`).join("")}</select>`, k);
   const check = (label, k, on) => row(label, `<input type="checkbox" data-k="${k}" ${on ? "checked" : ""}>`, k);
   // track matte: the mode, and the track it comes from (auto = the video track above)
   const matteRows = () => {
     const others = videoTrackIds().filter((id) => id !== c.track), auto = Mask.matteTrackFor({ ...c, props: { matte: "alpha" } }, videoTrackIds());
-    const opts = (cur) => [`<option value="" ${!cur ? "selected" : ""}>Above (${auto || "none"})</option>`, ...others.map((id) => `<option value="${id}" ${cur === id ? "selected" : ""}>${id}</option>`)].join("");
+    const opts = (cur) => [`<option value="" ${!cur ? "selected" : ""}>Above (${escapeHtml(auto || "none")})</option>`, ...others.map((id) => `<option value="${escapeHtml(id)}" ${cur === id ? "selected" : ""}>${escapeHtml(id)}</option>`)].join("");
     return row("Track matte", `<select data-k="matte">${["none", ...Mask.MATTES].map((o) => `<option value="${o}" ${(p.matte || "none") === o ? "selected" : ""}>${o.replace("-", " ")}</option>`).join("")}</select>`, "matte")
       + (p.matte ? row("Matte track", `<select data-k="matteTrack">${opts(p.matteTrack)}</select>`, "matteTrack")
         + (clipMatte(c) ? "" : `<div class="insp-note">No video track above to take the matte from — pick one.</div>`) : "");
@@ -7054,10 +7239,10 @@ function renderInspector(lite) {
   if (c.kind === "video" || c.kind === "image" || c.kind === "svg" || c.kind === "comp") {
     html += `<div class="insp-section"><h3>Layout</h3>
       ${sel("Fit", "fit", ["contain", "cover", "stretch", "none"], p.fit)}
-      ${row("Crop L/R %", `<input type="number" data-k="cropL" min="0" max="95" value="${p.cropL}" style="max-width:58px">
-                           <input type="number" data-k="cropR" min="0" max="95" value="${p.cropR}" style="max-width:58px">`, "", "cropL,cropR")}
-      ${row("Crop T/B %", `<input type="number" data-k="cropT" min="0" max="95" value="${p.cropT}" style="max-width:58px">
-                           <input type="number" data-k="cropB" min="0" max="95" value="${p.cropB}" style="max-width:58px">`, "", "cropT,cropB")}
+      ${row("Crop L/R %", `<input type="number" data-k="cropL" min="0" max="95" value="${escapeHtml(p.cropL)}" style="max-width:58px">
+                           <input type="number" data-k="cropR" min="0" max="95" value="${escapeHtml(p.cropR)}" style="max-width:58px">`, "", "cropL,cropR")}
+      ${row("Crop T/B %", `<input type="number" data-k="cropT" min="0" max="95" value="${escapeHtml(p.cropT)}" style="max-width:58px">
+                           <input type="number" data-k="cropB" min="0" max="95" value="${escapeHtml(p.cropB)}" style="max-width:58px">`, "", "cropT,cropB")}
       ${slider("cornerRadius", 0, 300, 1, p.cornerRadius, "px")}
       ${check("Flip H", "flipH", p.flipH)}
       ${check("Flip V", "flipV", p.flipV)}
@@ -7104,7 +7289,7 @@ function renderInspector(lite) {
   }
   if (c.kind === "video" || c.kind === "image") {
     html += `<div class="insp-section"><h3>Keying / Cut-out</h3>
-      ${row("Key color", `<input type="color" data-k="chromaKey" value="${p.chromaKey || "#00ff00"}">
+      ${row("Key color", `<input type="color" data-k="chromaKey" value="${escapeHtml(p.chromaKey || "#00ff00")}">
         <button class="btn tiny${p.chromaKey ? "" : " toggle on"}" data-action="keyoff" title="Disable chroma key">off</button>`, "", "chromaKey")}
       ${slider("chromaTolerance", 0, 100, 1, p.chromaTolerance)}
       ${slider("chromaSoftness", 0, 100, 1, p.chromaSoftness)}
@@ -7185,7 +7370,7 @@ function renderInspector(lite) {
     const active = state.transFocus === (key === "transIn" ? "in" : "out");
     return `<div class="insp-row${active ? " trans-active" : ""}"><label class="insp-reset" data-reset="${key}" title="Ctrl-click: reset · Shift-click: reset">${label}</label>
       <span class="insp-ctrls"><select data-k="${key}">${TRANSITIONS.map((x) => `<option ${x === (tr?.type || "none") ? "selected" : ""}>${x}</option>`).join("")}</select>
-       <input type="number" class="insp-dur" data-k="${key}Dur" step="0.1" min="0.1" value="${tr?.duration ?? 1}"></span></div>`;
+       <input type="number" class="insp-dur" data-k="${key}Dur" step="0.1" min="0.1" value="${escapeHtml(tr?.duration ?? 1)}"></span></div>`;
   };
   const curveSel = (label, k, tr) => tr?.type === "fade" && c.kind === "audio"
     ? row(label, `<select data-k="${k}" title="Fade shape (audio)">${[["", "Smooth (eased)"], ...Object.entries(AUDIO_FADE_CURVES)].map(([v, l]) =>
@@ -7202,20 +7387,20 @@ function renderInspector(lite) {
   </div>`;
   if (c.kind === "text") {
     const fontGroup = (label, fonts) => fonts.length
-      ? `<optgroup label="${label}">${fonts.map((f) => `<option ${f === p.font ? "selected" : ""}>${f}</option>`).join("")}</optgroup>` : "";
+      ? `<optgroup label="${label}">${fonts.map((f) => `<option ${f === p.font ? "selected" : ""}>${escapeHtml(f)}</option>`).join("")}</optgroup>` : "";
     const known = [...SYSTEM_FONTS, ...runtime.customFonts, ...GOOGLE_FONTS, ...runtime.googleLoaded];
     html += `<div class="insp-section"><h3>Text</h3>
-      ${row("Content", `<textarea data-k="text">${p.text}</textarea>`, "", "text")}
+      ${row("Content", `<textarea data-k="text">${escapeHtml(p.text)}</textarea>`, "", "text")}
       ${row(hasTextBox(p) && p.boxFit ? "Max size" : "Font size",
         `<input type="range" data-k="fontSize" min="12" max="300" step="1" value="${fmtInspNum(p.fontSize, 1)}" title="Ctrl/Cmd-click: reset to default">
          <span class="val" data-val="fontSize" data-unit="px">${fmtInspNum(p.fontSize, 1)}px</span>`, "fontSize")}
       ${row("Box W/H", `<span class="insp-ctrls">
-        <input type="number" data-k="boxW" min="0" step="1" value="${p.boxW || 0}" title="Width in px (0 = no box — hug content)" style="max-width:64px">
-        <input type="number" data-k="boxH" min="0" step="1" value="${p.boxH || 0}" title="Height in px (0 = no box — hug content)" style="max-width:64px">
+        <input type="number" data-k="boxW" min="0" step="1" value="${escapeHtml(p.boxW || 0)}" title="Width in px (0 = no box — hug content)" style="max-width:64px">
+        <input type="number" data-k="boxH" min="0" step="1" value="${escapeHtml(p.boxH || 0)}" title="Height in px (0 = no box — hug content)" style="max-width:64px">
       </span>`, "", "boxW,boxH")}
       ${hasTextBox(p) ? check("Scale to fit", "boxFit", !!p.boxFit) : ""}
-      ${row("Color", `<span class="insp-ctrls"><input type="color" data-k="color" value="${p.color}">
-                      <input type="color" data-k="color2" value="${p.color2 || p.color}" title="Gradient bottom color">
+      ${row("Color", `<span class="insp-ctrls"><input type="color" data-k="color" value="${escapeHtml(p.color)}">
+                      <input type="color" data-k="color2" value="${escapeHtml(p.color2 || p.color)}" title="Gradient bottom color">
                       <button class="btn tiny${p.color2 ? "" : " toggle on"}" data-action="grad-off" title="Disable gradient">flat</button></span>`, "", "color,color2")}
       ${sel("Align", "align", ["left", "center", "right", "justify"], p.align)}
       ${hasTextBox(p) ? sel("V-align", "vAlign", ["top", "middle", "bottom"], p.vAlign || "middle") : ""}
@@ -7227,7 +7412,7 @@ function renderInspector(lite) {
         ${fontGroup("Library fonts", runtime.customFonts)}
         ${Object.entries(GOOGLE_FONT_GROUPS).map(([g, list]) => fontGroup("Google · " + g, list)).join("")}
         ${fontGroup("Google · loaded by name", [...runtime.googleLoaded].filter((f) => !GOOGLE_FONTS.includes(f)))}
-        ${known.includes(p.font) ? "" : `<option selected>${p.font}</option>`}
+        ${known.includes(p.font) ? "" : `<option selected>${escapeHtml(p.font)}</option>`}
       </select>`, "", "font")}
       ${row("Google font", `<input type="text" data-gfont placeholder="Type any Google Font name…">
         <button class="btn tiny" data-action="gfont-load">Load</button>`)}
@@ -7240,20 +7425,20 @@ function renderInspector(lite) {
     </div>
     <div class="insp-section"><h3>Text style</h3>
       ${slider("strokeWidth", 0, 20, 0.5, p.strokeWidth, "px")}
-      ${row("Stroke col.", `<input type="color" data-k="strokeColor" value="${p.strokeColor}">`, "", "strokeColor")}
-      ${row("Bg color", `<input type="color" data-k="bgColor" value="${p.bgColor}">`, "", "bgColor")}
+      ${row("Stroke col.", `<input type="color" data-k="strokeColor" value="${escapeHtml(p.strokeColor)}">`, "", "strokeColor")}
+      ${row("Bg color", `<input type="color" data-k="bgColor" value="${escapeHtml(p.bgColor)}">`, "", "bgColor")}
       ${slider("bgOpacity", 0, 1, 0.05, p.bgOpacity)}
       ${sel("Bg shape", "bgShape", ["lines", "box"], p.bgShape === "box" ? "box" : "lines")}
       ${slider("textShadow", 0, 40, 1, p.textShadow)}
       ${slider("glow", 0, 100, 1, p.glow)}
-      ${row("Glow color", `<input type="color" data-k="glowColor" value="${p.glowColor || p.color}">
+      ${row("Glow color", `<input type="color" data-k="glowColor" value="${escapeHtml(p.glowColor || p.color)}">
         <button class="btn tiny${p.glowColor ? "" : " toggle on"}" data-action="glow-auto" title="Glow uses the text color">auto</button>`, "", "glowColor")}
     </div>
     <div class="insp-section"><h3>Title &amp; caption</h3>
       ${row("Title style", `<button type="button" class="btn tiny style-picker-btn" data-style-open title="Pick a style — hover to preview it live">${(TITLE_STYLES[c.styleName] || {}).label || "Choose…"} ▾</button>
         <button class="btn tiny" data-action="title-shuffle" title="Random style">Shuffle</button>`)}
       ${row("Animation", `<select data-k="textAnim">${TEXT_ANIMS.map((a) => `<option ${a === p.textAnim ? "selected" : ""}>${a}</option>`).join("")}</select>`, "", "textAnim")}
-      ${p.textAnim === "highlight" ? row("Highlight", `<input type="color" data-k="highlightColor" value="${p.highlightColor || "#ffd166"}" title="The colour of the word being said">`, "", "highlightColor") : ""}
+      ${p.textAnim === "highlight" ? row("Highlight", `<input type="color" data-k="highlightColor" value="${escapeHtml(p.highlightColor || "#ffd166")}" title="The colour of the word being said">`, "", "highlightColor") : ""}
       ${Array.isArray(p.wordTimes) && p.wordTimes.length ? `<div class="insp-note">${p.caption ? "Caption: its" : "Its"} ${p.wordTimes.length} words follow the speech${
         String(p.text || "").split(/\s+/).filter(Boolean).length === p.wordTimes.length ? ", so Word rate doesn't apply"
           : " — the text now has another number of words, so they are spread over the clip; Add captions again to re-time them"}.</div>`
@@ -7973,7 +8158,7 @@ function updateSourceScrub() {
 }
 function syncPlayButton() {
   const on = isSourceMode() ? state.source.playing : state.playing;
-  els.btnPlay.textContent = on ? "⏸" : "▶";
+  els.btnPlay.innerHTML = glyph(on ? "pause" : "play");
   els.btnPlay.classList.toggle("on", on);
 }
 /** Brief white border flash over the canvas (Project → Source feedback). */
@@ -8258,6 +8443,7 @@ function beginTcEntry(el, kind, initial) {
   input.spellcheck = false;
   input.autocomplete = "off";
   input.title = "Enter to go · Esc to cancel (see ? for formats)";
+  if (window.matchMedia?.("(pointer: coarse)").matches) input.inputMode = "decimal";
   input.value = initial ?? fmt(base);
   // Sit exactly over the readout it replaces: same font, a hair of padding
   // for relative "+30" entries, no taller than the line (IN/OUT rows stack).
@@ -10183,7 +10369,7 @@ function renderMixer() {
     s.innerHTML = `
       <div class="mix-name" title="${isMaster ? "Master bus — everything you hear and export" : isBus ? `Submix bus ${id} — double-click to rename` : `Track ${id}`}">${escapeHtml(label)}</div>
       ${!isMaster && !isBus ? `<select class="mix-out" title="Where this track goes: the master, or a submix bus"><option value="">→ Master</option>${buses.map((b) =>
-        `<option value="${b.id}">→ ${escapeHtml(busLabel(b))}</option>`).join("")}</select>` : ""}
+        `<option value="${escapeHtml(b.id)}">→ ${escapeHtml(busLabel(b))}</option>`).join("")}</select>` : ""}
       ${isMaster ? `<div class="mix-pan-row mix-lufs" title="Momentary loudness of the mix (post-fader)">— LUFS</div>`
         : `<div class="mix-pan-row"><input type="range" class="mix-pan" min="-1" max="1" step="0.01" title="Track pan — double-click: center"><span class="mix-pan-val"></span></div>`}
       <div class="mix-body">
@@ -12482,7 +12668,7 @@ function showSequenceMenu(x, y) {
   item(`<span>Duplicate “${escapeHtml(open.name)}”</span>`, () => newSequence({ from: "open" }));
   item(`<span>Rename “${escapeHtml(open.name)}”…</span>`, () => promptBinText(x, y, "Sequence name", open.name, (v) => renameSequence(openId, v), { max: 120, ok: "Rename" }));
   item(`<span>Delete “${escapeHtml(open.name)}”…</span>`, (b) => {
-    if (b.dataset.armed !== "1") { b.dataset.armed = "1"; b.querySelector("span").textContent = "Click again to delete it"; return; }
+    if (b.dataset.armed !== "1") { b.dataset.armed = "1"; b.querySelector("span").textContent = touchWords("Click again to delete it"); return; }
     hideTrackCtxMenu();
     deleteSequence(openId);
   }, rows.length < 2 ? "A project keeps at least one sequence" : null, true);
@@ -12632,7 +12818,7 @@ function makeCompItem(comp) {
   item.draggable = true;
   const used = CompLib.usages(state.compCtx ? state.compCtx.root : project, comp.id).length;
   item.innerHTML = `<div class="bin-thumb comp-thumb">▣</div>
-    <div class="bin-meta"><div class="bin-name"></div><div class="bin-sub">Composition · ${comp.width}×${comp.height} · ${comp.duration}s${used ? ` · used ${used}×` : ""}</div></div>
+    <div class="bin-meta"><div class="bin-name"></div><div class="bin-sub">Composition · ${escapeHtml(`${comp.width}×${comp.height} · ${comp.duration}`)}s${used ? ` · used ${used}×` : ""}</div></div>
     <button class="btn tiny accent lib-add" title="Add at the playhead">＋</button>`;
   item.querySelector(".bin-name").textContent = comp.name;
   item.title = "Drag onto the timeline · double-click to open and edit";
@@ -12676,9 +12862,9 @@ function compSectionHtml(c, row) {
   if (!comp) return `<div class="insp-section"><h3>Composition</h3><p class="cl-note">Its composition (${escapeHtml(c.compId || "?")}) is missing.</p></div>`;
   return `<div class="insp-section" data-comp-section><h3>Composition</h3>
     ${row("Comp", `<span class="insp-ctrls"><input type="text" data-comp-name value="${escapeHtml(comp.name)}" maxlength="80" title="The composition's name (every clip using it shows it)"> <button type="button" class="btn tiny" data-comp-open title="Open it on the timeline (or double-click the clip)">Open</button></span>`)}
-    ${row("Size", `<span class="insp-ctrls"><input type="number" data-comp-w min="16" max="8192" value="${comp.width}" style="max-width:72px"> × <input type="number" data-comp-h min="16" max="8192" value="${comp.height}" style="max-width:72px"></span>`)}
+    ${row("Size", `<span class="insp-ctrls"><input type="number" data-comp-w min="16" max="8192" value="${escapeHtml(comp.width)}" style="max-width:72px"> × <input type="number" data-comp-h min="16" max="8192" value="${escapeHtml(comp.height)}" style="max-width:72px"></span>`)}
     ${row("Length (s)", `<input type="number" data-comp-dur min="0.05" step="0.01" value="${comp.duration}">`)}
-    ${row("Background", `<span class="insp-ctrls"><input type="color" data-comp-bg value="${comp.background || "#000000"}"><button type="button" class="btn tiny${comp.background ? "" : " toggle on"}" data-comp-bgoff title="Transparent: what is under the comp clip shows through">None</button></span>`)}
+    ${row("Background", `<span class="insp-ctrls"><input type="color" data-comp-bg value="${escapeHtml(comp.background || "#000000")}"><button type="button" class="btn tiny${comp.background ? "" : " toggle on"}" data-comp-bgoff title="Transparent: what is under the comp clip shows through">None</button></span>`)}
     <p class="cl-note">The clip shows the comp from its In point (${(+c.in || 0).toFixed(2)} s). Every clip using this comp changes when you edit it.</p>
   </div>`;
 }
@@ -12700,7 +12886,7 @@ function bindCompControls(c) {
 const Tpl = self.FableCutTemplates;
 const savedLib = { presets: [], templates: [] };   // the user's own, from library/presets and library/templates
 async function fetchSaved(kind) {
-  try { const r = await fetch("/api/" + kind, { cache: "no-store" }); savedLib[kind] = r.ok ? await r.json() : []; }
+  try { const r = await fetch("/api/" + kind, { cache: "no-store" }); savedLib[kind] = r.ok ? FableCutGuard.clean(await r.json()) : []; }
   catch { savedLib[kind] = []; }
   return savedLib[kind];
 }
@@ -12789,7 +12975,7 @@ function templateSectionHtml(c, row) {
     const v = Tpl.fieldValue(comp, f), label = escapeHtml(f.label);
     if (f.type === "text") return row(label, `<textarea data-tf="${escapeHtml(f.key)}" rows="${String(v || "").length > 28 ? 2 : 1}" maxlength="2000">${escapeHtml(v || "")}</textarea>`);
     if (f.type === "color") return row(label, `<input type="color" data-tf="${escapeHtml(f.key)}" value="${/^#[0-9a-f]{6}/i.test(v || "") ? v.slice(0, 7) : "#ffffff"}">`);
-    return row(label, `<select data-tf="${escapeHtml(f.key)}" title="Import your picture (or drop it in the bin), then pick it here">${pics.map((m) => `<option value="${m.id}" ${m.id === v ? "selected" : ""}>${escapeHtml(m.name)}</option>`).join("")}</select>`);
+    return row(label, `<select data-tf="${escapeHtml(f.key)}" title="Import your picture (or drop it in the bin), then pick it here">${pics.map((m) => `<option value="${escapeHtml(m.id)}" ${m.id === v ? "selected" : ""}>${escapeHtml(m.name)}</option>`).join("")}</select>`);
   }).join("");
   const sameShape = Math.abs(comp.width / comp.height - project.width / project.height) < 0.01;
   return `<div class="insp-section" data-tpl-section><h3>Template</h3>
@@ -12915,10 +13101,18 @@ function isVisualClip(c) { return c && c.kind !== "adjust" && c.kind !== "audio"
    clamped into the visible canvas (inset by its own size) so it stays visible
    and grabbable when the clip's box extends past the frame. Drawing and
    hit-testing both use these, so they can never disagree. */
+/* Sizes of the editing handles, in canvas px. A finger needs a fixed size on the
+   screen however small the preview is shown. Only the editing overlay and its hit
+   tests use these: nothing that is exported does. */
+const monScale = () => els.preview.width / Math.max(1, els.preview.getBoundingClientRect().width);
+const monCompact = () => typeof FableCutLayout !== "undefined" && FableCutLayout.mode !== "desktop";
+const monMark = (base) => (monCompact() ? Math.max(base, 5.5 * monScale()) : base);
+const monGap = (base) => (monCompact() ? Math.max(base, 38 * monScale()) : base);   // knob to edge: two fingertips apart
+const monGrab = (base, e) => (monCompact() || (e && e.pointerType === "touch") ? Math.max(base, 20 * monScale()) : base);
 function overlayHandles(b, W, H) {
   const cs = Math.cos(b.rot), sn = Math.sin(b.rot);
   const toScreen = (lx, ly) => ({ x: b.cx + lx * cs - ly * sn, y: b.cy + lx * sn + ly * cs });
-  const hs = Math.max(6, W / 150), gap = Math.max(24, W / 34), m = hs * 1.4;
+  const hs = monMark(Math.max(6, W / 150)), gap = monGap(Math.max(24, W / 34)), m = hs * 1.4;
   const cl = (p) => ({ x: clamp(p.x, m, W - m), y: clamp(p.y, m, H - m) });
   return {
     hs,
@@ -13017,7 +13211,7 @@ els.preview.addEventListener("pointerdown", (e) => {
   canvasDrag = null;
   if (isVisualClip(cur) && activeAt(cur, state.time)) {
     const b = clipBounds(cur, evalProps(cur, state.time), W, H), lp = toLocal(pt, b);
-    const hd = overlayHandles(b, W, H), grab = hd.hs * 1.8;
+    const hd = overlayHandles(b, W, H), grab = monGrab(hd.hs * 1.8, e);
     if (runtime.anchorTool) {   // Anchor tool: the anchor point follows the pointer, the picture stays put
       const p0 = propsAtPlayhead(cur);
       canvasDrag = { mode: "anchor", id: cur.id, p0, m: layerScreenMatrix(cur, p0, W, H, state.time).scale(Motion.contentScale(cur, p0)).inverse() };
@@ -13027,7 +13221,7 @@ els.preview.addEventListener("pointerdown", (e) => {
     } else if (hd.corners.some((h) => Math.abs(pt.x - h.x) <= grab && Math.abs(pt.y - h.y) <= grab)) {
       if (cur.kind === "text" && !cur.props.textPath) {   // a title on a path scales; its box is the path's
         canvasDrag = {
-          ...beginTextBoxDrag(cur, pt, W, H),
+          ...beginTextBoxDrag(cur, pt, W, H, hd.corners.findIndex((h) => Math.abs(pt.x - h.x) <= grab && Math.abs(pt.y - h.y) <= grab)),
           seedBox: !hasTextBox(cur.props),
           startClient: { x: e.clientX, y: e.clientY },
         };
@@ -13078,7 +13272,7 @@ function updateCanvasCursor(e) {
   if (runtime.anchorTool && isVisualClip(cur) && activeAt(cur, state.time) && !state.playing && !state.exporting) cursor = "crosshair";
   else if (isVisualClip(cur) && activeAt(cur, state.time) && !state.playing && !state.exporting) {
     const b = clipBounds(cur, evalProps(cur, state.time), W, H);
-    const hd = overlayHandles(b, W, H), grab = hd.hs * 1.8;
+    const hd = overlayHandles(b, W, H), grab = monGrab(hd.hs * 1.8, e);
     const corner = hd.corners.find((h) => Math.abs(pt.x - h.x) <= grab && Math.abs(pt.y - h.y) <= grab);
     const lp = toLocal(pt, b);
     if (Math.hypot(pt.x - hd.rotate.x, pt.y - hd.rotate.y) <= grab) cursor = ROTATE_CURSOR;
@@ -13103,7 +13297,7 @@ els.preview.addEventListener("pointermove", (e) => {
     canvasDidMove = true;
     if (canvasDrag.seedBox) {
       ensureTextBox(c);
-      Object.assign(canvasDrag, beginTextBoxDrag(c, pt, W, H), { seedBox: false });
+      Object.assign(canvasDrag, beginTextBoxDrag(c, pt, W, H, canvasDrag.corner), { seedBox: false });
     }
   }
   if (canvasDrag.mode === "move") {
@@ -14076,7 +14270,7 @@ async function trackWithUi(c, label, job, after) {
   try {
     const r = await runTrack(c, { ...job, run, onProgress: (f) => {
       run.pct = f;
-      for (const el of els.inspector.querySelectorAll("[data-track-progress]")) el.textContent = `${label}: ${Math.round(f * 100)}% — Esc stops`;
+      for (const el of els.inspector.querySelectorAll("[data-track-progress]")) el.textContent = touchWords(`${label}: ${Math.round(f * 100)}% — Esc stops`);
     } });
     if (r.samples.length < 2) { toast(r.lostAt != null ? "Lost the region on the next frame — try a spot with more detail, or a bigger region" : "Nothing to track there"); return r; }
     if (getClip(c.id) !== c || trackStamp(c) !== stamp || (maskStamp != null && JSON.stringify(maskList(c)[job.mask] ?? null) !== maskStamp)) {
@@ -14140,7 +14334,7 @@ function trackSectionHtml(c) {
     html += `<div class="cl-row"><button type="button" class="btn tiny" data-tact="back" ${run ? "disabled" : ""} title="Track from the playhead back to the clip's start">◀ Track back</button>
         <button type="button" class="btn tiny" data-tact="fwd" ${run ? "disabled" : ""} title="Track from the playhead to the clip's end">Track on ▶</button>
         <button type="button" class="btn tiny" data-tact="del" title="Delete this track (what follows it keeps its keys)">Delete</button></div>
-      <div class="insp-row"><label title="A clip to pin to this track">Attach</label><select data-tattach title="A clip to pin to this track"><option value="">Pick a clip…</option>${others.map((x) => `<option value="${x.id}">${escapeHtml(x.track + " · " + (x.kind === "text" ? (x.props.text || "").split("\n")[0] : x.name || x.kind))}</option>`).join("")}</select></div>
+      <div class="insp-row"><label title="A clip to pin to this track">Attach</label><select data-tattach title="A clip to pin to this track"><option value="">Pick a clip…</option>${others.map((x) => `<option value="${escapeHtml(x.id)}">${escapeHtml(x.track + " · " + (x.kind === "text" ? (x.props.text || "").split("\n")[0] : x.name || x.kind))}</option>`).join("")}</select></div>
       <div class="cl-row"><button type="button" class="btn tiny" data-tact="attach" ${others.length ? "" : "disabled"} title="Key the clip's position (and scale / rotation when those are on) so it rides on the track, keeping where it is at the playhead">Attach to the track</button></div>
       <p class="cl-note">${S.length} samples, ${S[0][0].toFixed(2)}–${S[S.length - 1][0].toFixed(2)} s of the clip. Attaching writes keyframes — edit them like any others.</p>`;
   }
@@ -14401,7 +14595,7 @@ function clipMaskHandles(c) {
   const A = Mask.anchors(m, B.bw, B.bh).map((a) => ({ a: B.toCanvas(a.x, a.y), i: B.toCanvas(a.ix, a.iy), o: B.toCanvas(a.ox, a.oy) }));
   const top = m.shape === "bezier" ? Math.min(...m.points.map((p) => p[1])) : -m.h / 2;
   const base = at(0, top), up = at(0, top - 0.01), d = Math.hypot(up.x - base.x, up.y - base.y) || 1;
-  const W = els.preview.width, H = els.preview.height, gap = Math.max(24, W / 34), inset = Math.max(8, W / 110);
+  const W = els.preview.width, H = els.preview.height, gap = monGap(Math.max(24, W / 34)), inset = Math.max(8, W / 110);
   const knob = { x: clamp(base.x + (up.x - base.x) / d * gap, inset, W - inset), y: clamp(base.y + (up.y - base.y) / d * gap, inset, H - inset) };
   const edges = m.shape === "bezier" ? [] : [["w", m.w / 2, 0], ["w", -m.w / 2, 0], ["h", 0, m.h / 2], ["h", 0, -m.h / 2]].map(([k, x, y]) => ({ k, ...at(x, y) }));
   return { m, B, A, centre: at(0, 0), knob, knobBase: base, edges };
@@ -14416,7 +14610,7 @@ function strokeOutline(ctx, pts, closed) {
 function drawClipMaskOverlay(c, W) {
   const B = maskBox(c);
   if (!B) return false;
-  const lw = Math.max(1.5, W / 800), hs = Math.max(5, W / 170);
+  const lw = Math.max(1.5, W / 800), hs = monMark(Math.max(5, W / 170));
   ctx2d.save();
   ctx2d.setTransform(1, 0, 0, 1, 0, 0);
   ctx2d.lineJoin = "round";
@@ -14513,7 +14707,7 @@ els.preview.addEventListener("pointerdown", (e) => {
   if (e.button !== 0 || isSourceMode()) return;
   const c = getClip(state.selId);
   if (!maskEditActive(c)) return;
-  const B = maskBox(c), pt = canvasPt(e), bp = B.toBox(pt), W = els.preview.width, grab = Math.max(8, W / 110);
+  const B = maskBox(c), pt = canvasPt(e), bp = B.toBox(pt), W = els.preview.width, grab = monGrab(Math.max(8, W / 110), e);
   const near = (p) => Math.hypot(p.x - pt.x, p.y - pt.y) <= grab;
   if (maskUi.tool) {
     e.preventDefault(); e.stopImmediatePropagation();
@@ -14630,7 +14824,7 @@ els.preview.addEventListener("pointercancel", endClipMaskDrag, true);
 els.preview.addEventListener("dblclick", (e) => {
   const c = getClip(state.selId);
   if (!maskEditActive(c) || maskUi.tool) return;
-  const h = clipMaskHandles(c), pt = canvasPt(e), grab = Math.max(8, els.preview.width / 110);
+  const h = clipMaskHandles(c), pt = canvasPt(e), grab = monGrab(Math.max(8, els.preview.width / 110), e);
   if (!h || h.m.shape !== "bezier") return;
   const i = h.A.findIndex((p) => Math.hypot(p.a.x - pt.x, p.a.y - pt.y) <= grab);
   if (i < 0) return;
@@ -14794,7 +14988,7 @@ function parentCandidates(c) {
 const clipShortLabel = (x) => x.track + " · " + (x.kind === "text" ? (x.props.text || "").split("\n")[0] : x.name || x.kind);
 function parentRowHtml(c) {
   const cands = parentCandidates(c), cur = c.parent && getClip(c.parent);
-  const opts = [`<option value="">None</option>`, ...cands.map((x) => `<option value="${x.id}" ${x.id === c.parent ? "selected" : ""}>${escapeHtml(clipShortLabel(x))}${x.kind === "null" ? " (null)" : ""}</option>`)];
+  const opts = [`<option value="">None</option>`, ...cands.map((x) => `<option value="${escapeHtml(x.id)}" ${x.id === c.parent ? "selected" : ""}>${escapeHtml(clipShortLabel(x))}${x.kind === "null" ? " (null)" : ""}</option>`)];
   if (c.parent && !cur) opts.push(`<option value="${escapeHtml(c.parent)}" selected>Missing clip</option>`);
   return `<div class="insp-row"><label title="Move, turn and scale with another clip (its opacity and effects are not inherited)">Parent</label><select data-parent>${opts.join("")}</select></div>`;
 }
@@ -15106,14 +15300,14 @@ function shapeHandles(c, W, H) {
   const at = (x, y) => { const q = I.transformPoint(new DOMPoint(x, y)); return { x: q.x, y: q.y }; };
   const corners = [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]].map(([x, y]) => ({ ...at(x, y), lx: x, ly: y }));
   const topMid = at((b.x0 + b.x1) / 2, b.y0), up = at((b.x0 + b.x1) / 2, b.y0 - 1), d = Math.hypot(up.x - topMid.x, up.y - topMid.y) || 1;
-  const gap = Math.max(24, W / 34), inset = Math.max(8, W / 110);
+  const gap = monGap(Math.max(24, W / 34)), inset = Math.max(8, W / 110);
   const knob = { x: clamp(topMid.x + (up.x - topMid.x) / d * gap, inset, W - inset), y: clamp(topMid.y + (up.y - topMid.y) / d * gap, inset, H - inset) };
   const ol = it.type === "group" ? null : Motion.outline(it);
   const A = ol ? ol.A.map((a) => ({ a: at(a.x, a.y), i: at(a.ix, a.iy), o: at(a.ox, a.oy) })) : [];
   return { it, F, I, corners, topMid, knob, centre: at(0, 0), outline: ol, A, editable: it.type === "line" || it.type === "path" };
 }
 function drawShapeOverlay(c, W, H) {
-  const lw = Math.max(1.5, W / 800), hs = Math.max(5, W / 170);
+  const lw = Math.max(1.5, W / 800), hs = monMark(Math.max(5, W / 170));
   const L = shapeLayerMatrix(c, W, H);
   ctx2d.save();
   ctx2d.setTransform(1, 0, 0, 1, 0, 0);
@@ -15197,7 +15391,7 @@ els.preview.addEventListener("pointerdown", (e) => {
   if (e.button !== 0 || isSourceMode()) return;
   const c = getClip(state.selId);
   if (!shapeEditActive(c)) return;
-  const W = els.preview.width, H = els.preview.height, pt = canvasPt(e), grab = Math.max(8, W / 110);
+  const W = els.preview.width, H = els.preview.height, pt = canvasPt(e), grab = monGrab(Math.max(8, W / 110), e);
   const near = (p) => Math.hypot(p.x - pt.x, p.y - pt.y) <= grab;
   if (shapeUi.tool === "pen") {
     e.preventDefault(); e.stopImmediatePropagation();
@@ -15310,7 +15504,7 @@ els.preview.addEventListener("pointercancel", endShapeDrag, true);
 els.preview.addEventListener("dblclick", (e) => {
   const c = getClip(state.selId);
   if (!shapeEditActive(c) || shapeUi.tool) return;
-  const h = shapeHandles(c, els.preview.width, els.preview.height), pt = canvasPt(e), grab = Math.max(8, els.preview.width / 110);
+  const h = shapeHandles(c, els.preview.width, els.preview.height), pt = canvasPt(e), grab = monGrab(Math.max(8, els.preview.width / 110), e);
   if (!h || h.it.type !== "path") return;
   const i = h.A.findIndex((p) => Math.hypot(p.a.x - pt.x, p.a.y - pt.y) <= grab);
   if (i < 0) return;
@@ -15594,7 +15788,7 @@ function motionPathGeom(c, W, H, t) {
 function drawMotionPathOverlay(c, W, H, t) {
   if (!motionPathActive(c)) return;
   if (pathUi.clip !== c.id) Object.assign(pathUi, { clip: c.id, key: -1, drag: null });
-  const g = motionPathGeom(c, W, H, t), lw = Math.max(1.5, W / 800), hs = Math.max(5, W / 170);
+  const g = motionPathGeom(c, W, H, t), lw = Math.max(1.5, W / 800), hs = monMark(Math.max(5, W / 170));
   ctx2d.save();
   ctx2d.setTransform(1, 0, 0, 1, 0, 0);
   ctx2d.globalAlpha = 1; ctx2d.globalCompositeOperation = "source-over"; ctx2d.filter = "none";
@@ -15636,7 +15830,7 @@ els.preview.addEventListener("pointerdown", (e) => {
   if (e.button !== 0 || isSourceMode()) return;
   const c = getClip(state.selId);
   if (!motionPathActive(c) || maskEditActive(c) || shapeEditActive(c)) return;
-  const W = els.preview.width, H = els.preview.height, pt = canvasPt(e), grab = Math.max(8, W / 110);
+  const W = els.preview.width, H = els.preview.height, pt = canvasPt(e), grab = monGrab(Math.max(8, W / 110), e);
   const g = motionPathGeom(c, W, H, state.time);
   const near = (q) => Math.hypot(q.x - pt.x, q.y - pt.y) <= grab;
   let drag = null;
@@ -15702,7 +15896,7 @@ els.preview.addEventListener("pointercancel", endPathDrag, true);
 els.preview.addEventListener("dblclick", (e) => {
   const c = getClip(state.selId);
   if (!motionPathActive(c) || maskEditActive(c) || shapeEditActive(c)) return;
-  const W = els.preview.width, H = els.preview.height, pt = canvasPt(e), grab = Math.max(8, W / 110);
+  const W = els.preview.width, H = els.preview.height, pt = canvasPt(e), grab = monGrab(Math.max(8, W / 110), e);
   const g = motionPathGeom(c, W, H, state.time), j = g.keys.findIndex((k) => Math.hypot(k.a.x - pt.x, k.a.y - pt.y) <= grab);
   if (j < 0) return;
   e.preventDefault(); e.stopImmediatePropagation();
@@ -15950,17 +16144,17 @@ function ensureTextBox(c) {
   c.props.boxH = Math.max(24, +(half.hh * 2).toFixed(1));
 }
 /* Pin the opposite corner for a boxed-text resize (call after any seed). */
-function beginTextBoxDrag(c, pt, W, H) {
+function beginTextBoxDrag(c, pt, W, H, corner = -1) {   // corner: the one already taken, if any
   const b2 = clipBounds(c, evalProps(c, state.time), W, H);
   const hd2 = overlayHandles(b2, W, H);
   const grab = hd2.hs * 1.8;
-  const ci = hd2.corners.findIndex((h) => Math.abs(pt.x - h.x) <= grab && Math.abs(pt.y - h.y) <= grab);
+  const ci = corner >= 0 ? corner : hd2.corners.findIndex((h) => Math.abs(pt.x - h.x) <= grab && Math.abs(pt.y - h.y) <= grab);
   const signs = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
   const [dsx, dsy] = signs[ci >= 0 ? ci : 0];
   const cs = Math.cos(b2.rot), sn = Math.sin(b2.rot);
   const ox = -dsx * b2.hw, oy = -dsy * b2.hh;
   return {
-    mode: "box", id: c.id, rot: b2.rot, dragSX: dsx, dragSY: dsy,
+    mode: "box", id: c.id, corner: ci, rot: b2.rot, dragSX: dsx, dragSY: dsy,
     fix: { x: b2.cx + ox * cs - oy * sn, y: b2.cy + ox * sn + oy * cs },
     aspect: Math.max(0.05, (b2.hw * 2) / Math.max(1e-6, b2.hh * 2)),
   };
@@ -16391,6 +16585,11 @@ async function loadProjectFonts() {
   try { await document.fonts.ready; } catch { }
 }
 
+/* Phone: the scroll position follows from the playhead's time. */
+function followCentre() {
+  const sc = els.timelineScroll, u = state.time * state.pps, x = Math.max(0, u + TL_LEFT - tlHeadX(u));
+  if (Math.abs(sc.scrollLeft - x) > 0.6) sc.scrollLeft = x;
+}
 /* ── Main loop ── */
 let lastTs = null;
 let exportWindow = null;
@@ -16490,7 +16689,7 @@ function loop(ts) {
     }
     // keep playhead visible
     const px = state.time * state.pps, sc = els.timelineScroll;
-    if (px < sc.scrollLeft || px > sc.scrollLeft + sc.clientWidth - 40)
+    if (!tlCentred() && (px < sc.scrollLeft || px > sc.scrollLeft + sc.clientWidth - 40))
       sc.scrollLeft = Math.max(0, px - 60);
   }
   const draw = frameDue(ts);
@@ -16506,6 +16705,7 @@ function loop(ts) {
   if (state.dirtyTimeline) rebuildClips();
   if (trState.open) transcriptTick();
   watchCaptions(ts);
+  if (tlCentred()) followCentre();
   const phX = Math.round(state.time * state.pps);
   if (phX !== playheadPx) {
     playheadPx = phX;
@@ -17462,10 +17662,14 @@ function exportWatchdog(seconds, onStall, { minMs = 60000, msPerSecond = 100, hi
     fail(err);
   }, Math.min(1000, limit / 4));
   const moved = () => { movedAt = performance.now(); };
+  // a phone stops a tab in the background, timers and all: coming back, the export gets its whole limit again
+  const back = () => { if (!document.hidden) moved(); };
+  const page = typeof document !== "undefined" && document.addEventListener ? document : null;
+  if (page) for (const ev of ["visibilitychange", "resume"]) page.addEventListener(ev, back);
   return {
     moved,
     guard(p) { return Promise.race([Promise.resolve(p).then((v) => { moved(); return v; }), stalled]); },
-    stop() { if (timer) clearInterval(timer); timer = 0; },
+    stop() { if (timer) clearInterval(timer); timer = 0; if (page) for (const ev of ["visibilitychange", "resume"]) page.removeEventListener(ev, back); },
   };
 }
 /* Sequential /frame POSTs, batched. Concurrent bodies can still race on ffmpeg
@@ -18191,7 +18395,7 @@ async function fastExport(opts = {}) {
   const signal = exportAbort.signal;
   if (!opts.silent) showExportOverlay();
   els.exportProgress.style.width = "0%";
-  els.exportNote.textContent = "Rendering frames → ffmpeg. You can switch tabs; export continues.";
+  els.exportNote.textContent = touchWords("Rendering frames → ffmpeg. You can switch tabs; export continues.");
   restoreExportVideoState();
   const deliveries = opts.deliveries || (opts.delivery ? [{ delivery: opts.delivery, name: opts.name || undefined }] : null);
   const delivery = deliveries ? deliveries[0].delivery : null;
@@ -18624,10 +18828,11 @@ async function runExportJob(ticket) {
     .then((r) => r.ok).catch(() => false);
   if (!claimed) return;
   const fail = (error) => reportExportJob(ticket.id, { status: "failed", error }, true);
-  // The agent's last edit may still be on its way here over SSE.
-  for (let i = 0; i < 150 && ticket.revision != null && (project.revision || 0) < ticket.revision; i++)
-    await new Promise((r) => setTimeout(r, 100));
-  if (ticket.revision != null && (project.revision || 0) < ticket.revision) await syncFromServer();
+  // The agent's last edit may still be on its way here over SSE (what this tab has seen on disk, not a save of its own still out)
+  const behind = () => ticket.revision != null && (state.connected ? runtime.savedRev || 0 : project.revision || 0) < ticket.revision;
+  for (let i = 0; i < 150 && behind(); i++) await new Promise((r) => setTimeout(r, 100));
+  for (let i = 0; i < 50 && behind(); i++) { await syncFromServer(false, { now: true }); if (behind()) await new Promise((r) => setTimeout(r, 200)); }
+  if (behind()) return fail("the project's last change hadn't reached the editor yet (a drag or a save was in the way) — nothing was rendered; run it again");
   // a ticket that waited here while the tab switched projects must not render the other one
   if (ticket.project && runtime.projectId && ticket.project !== runtime.projectId && ticket.kind !== "transcribe")
     return fail("another project was opened before this job could start — open the project again and retry");
@@ -18770,22 +18975,32 @@ async function runTrackJob(ticket, fail) {
     }
     state.dirtyTimeline = true;
     if (state.connected) {
+      const pending = !!runtime.saveTimer, jobClips = [c.id, other && other.id].filter(Boolean), done = new Map(jobClips.map((id) => [id, JSON.stringify(getClip(id))]));
       clearTimeout(runtime.saveTimer); runtime.saveTimer = null;
-      project.revision++;
-      // the project this job tracked in: a project opened elsewhere meanwhile refuses the save (409)
-      const headers = { "Content-Type": "application/json" };
-      if (runtime.projectId) headers["X-FableCut-Project"] = runtime.projectId;
-      const res = await fetch("/api/project", { method: "PUT", headers, body: JSON.stringify(projectJSON(), null, 2) });
-      if (!res.ok) {
-        project.revision--;
-        // put back only the clips this job changed (edits elsewhere since stay), and drop its undo step
+      // in line with the editor's own saves; the project this job tracked in: a project opened elsewhere meanwhile refuses it (409)
+      const res = await inSaveLine(async () => {
+        runtime.saves = (runtime.saves || 0) + 1;   // a reload already on its way is from before this write
+        const rev = ++project.revision, headers = { "Content-Type": "application/json" };
+        if (runtime.projectId) headers["X-FableCut-Project"] = runtime.projectId;
+        const body = projectText(2), r = await putProject(headers, body).catch(() => ({ ok: false, status: 0 }));
+        if (r.ok) noteSaved(body, rev);
+        else if (project.revision === rev) project.revision--;
+        return r;
+      });
+      if (!res.ok && !res.status) {
+        // no answer: the result stays and is saved again now (one the server took after all is merged then); the job is done only when it is
+        runtime.saveFailed = true;
+        if (!(await flushSave())) return fail("the editor server didn't answer the save — the result may not be in project.json; check it, and run tracking again if it isn't there");
+      } else if (!res.ok) {
+        // put back only the clips this job changed and nobody has changed since (edits elsewhere stay), and drop its undo step
         const was = JSON.parse(beforeJob), wasClips = Array.isArray(was) ? was : was.clips;
-        for (const id of [c.id, other && other.id].filter(Boolean)) {
+        for (const id of jobClips) {
           const i = project.clips.findIndex((x) => x.id === id), old = wasClips.find((x) => x.id === id);
-          if (i >= 0 && old) project.clips[i] = old;
+          if (i >= 0 && old && JSON.stringify(project.clips[i]) === done.get(id)) project.clips[i] = old;
         }
         const u = runtime.undo.lastIndexOf(beforeJob);
         if (u >= 0) runtime.undo.splice(u, 1);
+        if (pending) scheduleSave();   // edits that were waiting to be saved still are
         pruneSelection(); renderInspector(); drawFrame();
         return fail(res.status === 409 ? "the project changed while tracking — nothing was saved; run it again" : `could not save the project (${res.status}) — nothing was kept`);
       }
@@ -18984,7 +19199,7 @@ async function webCodecsExport(name) {
   const signal = exportAbort.signal;
   showExportOverlay();
   els.exportProgress.style.width = "0%";
-  els.exportNote.textContent = "Encoding with WebCodecs → ffmpeg mux. You can switch tabs; export continues.";
+  els.exportNote.textContent = touchWords("Encoding with WebCodecs → ffmpeg mux. You can switch tabs; export continues.");
   restoreExportVideoState();
   const { start: t0, end: t1, frames } = beginExportWindow();
   const fps = projectFps();
@@ -19472,6 +19687,7 @@ function cmdkCollect() {
   for (const h of document.querySelectorAll("#inspector .insp-section > h3")) {
     const name = h.textContent.replace(/\s+/g, " ").trim();
     add({ label: name, group: "Inspector", keywords: ["inspector", "section", "clip"], run: () => {
+      if (self.FableCutCompact && monCompact()) { FableCutCompact.openSheet("inspector", { section: name }); return; }
       setSideTab("inspector");
       // the tab rebuilds the Inspector: find the section in the new one
       const live = [...document.querySelectorAll("#inspector .insp-section > h3")].find((x) => x.textContent.replace(/\s+/g, " ").trim() === name);
@@ -19654,6 +19870,7 @@ function onSettingsTabTrap(e) {
   }
 }
 function openSettings() {
+  if ($("setLayout") && typeof FableCutLayout !== "undefined") $("setLayout").value = FableCutLayout.override || "";
   const cb = $("setLinkSelect");
   if (cb) cb.checked = !!getSetting("linkSelect");
   const ask = $("setExportAsk");
@@ -19675,6 +19892,7 @@ $("btnCloseSettings").addEventListener("click", closeSettings);
 $("settingsOverlay").addEventListener("click", (e) => {
   if (e.target === $("settingsOverlay")) closeSettings();
 });
+$("setLayout")?.addEventListener("change", (e) => FableCutLayout.set(e.target.value || null));
 $("setExportAsk")?.addEventListener("change", (e) => setSetting("exportAsk", !!e.target.checked));
 $("setLinkSelect").addEventListener("change", (e) => {
   setSetting("linkSelect", !!e.target.checked);
@@ -19769,7 +19987,7 @@ function syncAspectSel() {
   const i = ASPECT_PRESETS.findIndex((a) => a.w === project.width && a.h === project.height);
   els.aspectSel.innerHTML =
     ASPECT_PRESETS.map((a, j) => `<option value="${j}" ${j === i ? "selected" : ""}>${a.label}</option>`).join("") +
-    (i < 0 ? `<option value="custom" selected>Custom · ${project.width}×${project.height}</option>` : "");
+    (i < 0 ? `<option value="custom" selected>Custom · ${escapeHtml(project.width)}×${escapeHtml(project.height)}</option>` : "");
 }
 function syncFpsSel() {
   if (!els.fpsSel) return;
@@ -20361,6 +20579,8 @@ const TL_H_KEY = "fablecut-timeline-h";
 const TL_H_MIN = 180;
 const UPPER_MIN = 140;
 function availableTimelineMax() {
+  // a tablet always keeps more than half for the preview and its panel
+  if (typeof FableCutLayout !== "undefined" && FableCutLayout.mode === "tablet") return Math.floor(window.innerHeight * 0.46);
   const app = $("app").getBoundingClientRect();
   const topbar = document.querySelector(".topbar")?.getBoundingClientRect();
   const topbarH = topbar ? topbar.height : 46;
@@ -20380,6 +20600,7 @@ window.addEventListener("keyup", (e) => {
 });
 window.addEventListener("blur", () => { runtime.kHeld = false; });
 function setTimelineHeight(px) {
+  if (tlCentred()) return px;
   const h = clamp(Math.round(px), TL_H_MIN, Math.max(TL_H_MIN, availableTimelineMax()));
   $("app").style.setProperty("--timeline-h", h + "px");
   state.dirtyTimeline = true;
@@ -20411,9 +20632,24 @@ function syncTrackSizeButtons() {
   document.body.classList.toggle("track-size-l", state.trackSize === "l");
 }
 function applyTrackHeights() {
-  const preset = TRACK_SIZE_PRESETS[state.trackSize] || TRACK_SIZE_PRESETS.l;
+  const phone = tlCentred(), low = phone && FableCutLayout.landscape;   // a phone on its side has room for small rows only
+  const preset = (phone ? TRACK_SIZE_PHONE : TRACK_SIZE_PRESETS)[low ? "s" : state.trackSize] || TRACK_SIZE_PRESETS.l;
+  const used = phone ? new Set(project.clips.map((c) => c.track)) : null;
   for (const t of TRACKS) {
     t.h = t.kind === "audio" ? preset.hAudio : preset.hVideo;
+    if (phone && !used.has(t.id) && !runtime.showEmptyTracks && !runtime.keepEmptyTracks) t.h = TRACK_H_EMPTY;
+  }
+}
+/* Phones show an empty track as a thin line; it opens up when a clip lands on
+   it or while one is being carried. Sizes the rows in place. */
+function fitTrackHeights() {
+  if (!tlCentred()) return;
+  applyTrackHeights();
+  for (const t of TRACKS) {
+    const row = els.tracks.querySelector(`[data-track="${t.id}"]`), head = els.trackHeaders.querySelector(`.track-head[data-track="${t.id}"]`);
+    if (!row) continue;
+    if (head) { head.style.height = t.h + "px"; head.classList.toggle("thin", t.h === TRACK_H_EMPTY); }
+    row.style.height = t.h + "px";
   }
 }
 /* Switch S/M/L track density, rebuild the timeline, and grow/shrink the pane
@@ -20694,7 +20930,7 @@ function bindColorPage(c) {
     cv.addEventListener("pointermove", (e) => {
       const d = colorState.drag;
       if (!d || d.w !== w) return;
-      const k = WHEEL_RIM[w] / Math.max(20, d.R) * (e.shiftKey ? 0.2 : 1);
+      const k = WHEEL_RIM[w] / Math.max(20, d.R) * (e.shiftKey || runtime.fineWheels ? 0.2 : 1);
       let cb = d.cb + (e.clientX - d.x) * k, cr = d.cr - (e.clientY - d.y) * k;
       const r = Math.hypot(cb, cr) / WHEEL_RIM[w];
       if (r > 1) { cb /= r; cr /= r; }
@@ -20920,7 +21156,8 @@ function bindCurveEditor(c, guard) {
     drawCurveEditor(c); // fresh hit map: the panel may have resized, or no frame has drawn it yet
     const r = cv.getBoundingClientRect(), m = cv._map, px = e.clientX - r.left, py = e.clientY - r.top;
     const pts = curvePoints(c, colorState.curveTab, colorState.curveCh);
-    const i = pts.findIndex(([x, v]) => Math.hypot(m.X(x) / m.dpr - px, m.Y(v) / m.dpr - py) < 8);
+    const off = pts.map(([x, v]) => Math.hypot(m.X(x) / m.dpr - px, m.Y(v) / m.dpr - py)), near = Math.min(...off);
+    const i = near < (monCompact() ? 22 : 8) ? off.indexOf(near) : -1;
     return { pts, i, data: m.toData(px, py), px };
   };
   cv.addEventListener("pointerdown", (e) => {
@@ -21340,7 +21577,7 @@ function maskEditing(c) {
 function drawMaskOverlay(c, W) {
   const h = maskHandles(c);
   if (!h) return false;
-  const lw = Math.max(1.5, W / 800), hs = Math.max(5, W / 170);
+  const lw = Math.max(1.5, W / 800), hs = monMark(Math.max(5, W / 170));
   ctx2d.save();
   ctx2d.setTransform(1, 0, 0, 1, 0, 0);
   const pts = maskOutline(c, h);
@@ -21388,7 +21625,7 @@ els.preview.addEventListener("pointerdown", (e) => {
   if (!maskEditing(c)) return;
   const h = maskHandles(c);
   if (!h) return;
-  const pt = canvasPt(e), W = els.preview.width, grab = Math.max(8, W / 110);
+  const pt = canvasPt(e), W = els.preview.width, grab = monGrab(Math.max(8, W / 110), e);
   const near = (p) => Math.hypot(p.x - pt.x, p.y - pt.y) <= grab;
   const { m, sp } = h, a = sp.aspect, uv = sp.toUv(pt);
   let drag = null;
@@ -21472,7 +21709,7 @@ els.preview.addEventListener("pointercancel", endMaskDrag, true);
 els.preview.addEventListener("dblclick", (e) => {
   const c = getClip(state.selId);
   if (!maskEditing(c)) return;
-  const h = maskHandles(c), pt = canvasPt(e), grab = Math.max(8, els.preview.width / 110);
+  const h = maskHandles(c), pt = canvasPt(e), grab = monGrab(Math.max(8, els.preview.width / 110), e);
   const i = h ? h.points.findIndex((p) => Math.hypot(p.x - pt.x, p.y - pt.y) <= grab) : -1;
   if (i < 0) return;
   e.preventDefault(); e.stopImmediatePropagation();
@@ -21637,6 +21874,17 @@ for (const b of document.querySelectorAll("#wsSwitch [data-ws]"))
   b.addEventListener("click", () => setWorkspace(b.dataset.ws));
 
 initPanelSplit();
+/* Another layout (a rotation, a resized window, the setting): rows and the
+   split get that layout's sizes; selection, playhead, undo and whatever is
+   open are untouched. */
+window.addEventListener("fablecut:layout", () => {
+  applyTrackHeights();
+  buildTrackDOM();
+  if (!tlCentred()) setTimelineHeight(parseFloat(localStorage.getItem(TL_H_KEY)) || defaultTimelineHeight());
+  rebuildClips();
+  if (tlCentred()) followCentre(); else ensurePlayheadVisible();
+  noteActivity();
+});
 buildTrackDOM();
 rebuildClips();
 renderBin();

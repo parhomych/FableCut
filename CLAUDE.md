@@ -193,6 +193,25 @@ Files: `index.html` + `style.css` + `app.js` (editor UI), `server.js` (API + hos
 `project.json` (the timeline — THE file to edit), `media/` (project footage),
 `library/` (default asset library, see below).
 
+### On a phone or tablet
+
+The same editor runs on a phone or tablet browser and arranges itself: `layout.js`
+picks **phone**, **tablet** or **desktop** from the window size and the pointer,
+and Settings → Screen → Layout overrides it for that browser. Nothing about the
+project depends on it: `project.json`, the preview's pixels and every export are
+the same on each, so an edit works whatever the user is holding.
+
+- What differs is where things are. On a phone the panels are sheets opened from
+  the tool bar at the bottom: **Media**, **Edit** (the Inspector, with a chip per
+  section), **Color**, **Mixer**, **Captions** (the Transcript). The ⋯ at the top
+  holds what the desktop top bar holds.
+- Say "tap" and "hold" instead of click and right-click when you guide someone
+  there. **⋯ → Gestures and shortcuts** lists every gesture.
+- The server answers only its own computer. To open it from a phone on the same
+  Wi-Fi, start it with `HOST=0.0.0.0 FABLECUT_ALLOWED_HOSTS=<the computer's IP> node server.js`
+  and open `http://<that IP>:7777` on the phone. Anyone on that network can then open
+  and change the project, so do it only on a network you trust.
+
 ## How Claude Code edits a video
 
 1. Ensure the server is running (background: `node server.js`, or `fablecut_status`).
@@ -213,8 +232,9 @@ Rules:
 - New media entries may omit `duration` — the browser probes it and writes it back.
   If you need the duration yourself, re-read `project.json` after a second or two,
   or probe with ffprobe.
-- Don't edit `project.json` while the UI may be mid-drag — the UI defers external
-  reloads during gestures, then picks up the next change.
+- The user may be editing while you write. An edit that isn't saved yet is merged with
+  your change, property by property (a clip's track, start, duration and in count as
+  one); where both changed the same thing, the user's is kept. While they drag or type, your change waits until their hands are free.
 
 ## The asset library (`./library/`) — default media
 
@@ -1934,7 +1954,8 @@ list short without deleting anything.
 
 Every edit is saved as it happens, and undo covers the session. An edit that
 reaches the open editor from outside (an agent, another tab) is one undo step of
-its own there: Ctrl+Z takes it back first, then the user's own edits. **Versions** are
+its own there: Ctrl+Z takes it back first, then the user's own edits (not while a
+composition is open, or when the edit opened another sequence). **Versions** are
 what you come back to later: full copies of a project, kept beside it, that are
 never overwritten. Restoring one is not destructive either — what is there is
 saved as a version first, so a restore can be undone by restoring that.
@@ -2214,6 +2235,16 @@ the trim ops inside `inSequence`; **selects reel** — an empty sequence the
 user drops favourite takes on, cut into the edit from the Source monitor.
 
 ### Semantics
+
+- **Values are checked on load.** Kinds, option names and other values that aren't written
+  text never need quotes, angle brackets or backticks: the editor takes those characters out
+  as it reads a project. A key written with one of them is dropped with its value, and so is
+  a colour that isn't written as one (`#` and hex digits, `rgb()` / `hsl()`, or a single
+  word). A `width`, `height` or `fps` given as text becomes the number it
+  starts with, or is dropped when it starts with none. In an id those characters (and `&`,
+  `\`) each become another character instead, in every reference to it too: keep ids to
+  letters, digits, `_` and `-` and they never change. Written text (names, titles, notes,
+  tags, credits, `src`) is kept as it is.
 
 - Rendering order: V1 is drawn first, then V2, V3, … on top. SVG/image/text clips
   go on any V track (higher V lanes are handy overlay lanes). Add lanes with the

@@ -18,6 +18,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cancelling during export preparation or between frame-rate delivery groups
   prevents the next render from starting and resetting the cancellation flag.
 
+## [1.23.1] - 2026-12-04
+
+### Fixed
+- **An edit made while an agent or another tab changes the project is kept.** The
+  outside version used to replace an edit that wasn't saved yet: a drag in progress,
+  a title being typed, anything from the last 400 ms. Now both changes are kept,
+  property by property (a clip's place in time, its track, start, length and In,
+  counts as one); where both changed the same thing yours stays. Ctrl+Z takes back
+  only the outside change, except while a composition is open or when it opened
+  another sequence. A change from outside waits while you drag or type, and the
+  cursor stays in the field you were typing in.
+- **An edit could replace an agent's change** when two saves overlapped or one was
+  refused while something was being dragged.
+
+## [1.23.0] - 2026-12-03
+
+### Added
+- **Phone and tablet layouts.** The editor arranges itself for the window and
+  the pointer: a phone gets the picture, the timeline and a tool bar that
+  follows the selection, with every panel as a sheet; a tablet keeps the
+  timeline and one side panel. A desktop window looks as it did.
+  **Settings → Screen → Layout** picks one by hand.
+- **Editing with fingers.** Drag the timeline to move through time, pinch to
+  zoom, hold a clip to pick it up or open its menu, drag its grips to trim and
+  fade. On the picture, two fingers size, turn and move what is selected. Pens,
+  masks, paths, pickers, curves, wheels, faders and transcript words all work by
+  touch, and the keys a tool reads stand under the picture as buttons.
+- **The shortcuts dialog lists the gestures** on a phone or tablet, and hints
+  there speak of taps.
+- **Back on a phone or tablet** closes what is open, one thing at a time, before
+  it leaves.
+- **Imports say why a file was left out** on a phone or tablet: a HEIC photo, a
+  clip the browser can't play, no room to store it.
+
+### Changed
+- The screen stays on while a phone or tablet exports (not on a plain http address
+  in your network, where browsers don't offer that), and an export in a tab the
+  system paused goes on when the tab is back instead of counting as stalled.
+
+### Fixed
+- **A video without sound gets no sound tracks.** Adding, inserting or overwriting
+  with a clip that has no audio stream put two empty audio clips under it, and the
+  export then warned that it had no sound. An overwrite with such a clip now leaves
+  the music under it alone, as the agent's edits already did.
+
+## [1.22.1] - 2026-12-03
+
+### Security
+- **Projects from other people are checked as they load.** A project file made for
+  it could run script in the editor when it was opened, or when its clips were
+  selected. Ids, kinds, colours, sizes and option names are now checked for the
+  characters markup is made of as a project, a saved template or preset, the Projects
+  list or a version is read (in an id they are replaced, in every reference to it too),
+  and the Inspector, the timeline and the dialogs escape every value they show. Names,
+  titles, notes and other written text are kept exactly as they are. Please update
+  before opening projects you didn't make yourself.
+
 ## [1.22.0] - 2026-11-30
 
 ### Added
@@ -1138,7 +1195,10 @@ the report in [#1](https://github.com/ronak-create/FableCut/issues/1) — thanks
 - Three control surfaces for AI agents: **MCP server**, direct `project.json`
   editing, and a **REST API** with live-reload over server-sent events.
 
-[Unreleased]: https://github.com/ronak-create/FableCut/compare/v1.22.0...HEAD
+[Unreleased]: https://github.com/ronak-create/FableCut/compare/v1.23.1...HEAD
+[1.23.1]: https://github.com/ronak-create/FableCut/compare/v1.23.0...v1.23.1
+[1.23.0]: https://github.com/ronak-create/FableCut/compare/v1.22.1...v1.23.0
+[1.22.1]: https://github.com/ronak-create/FableCut/compare/v1.22.0...v1.22.1
 [1.22.0]: https://github.com/ronak-create/FableCut/compare/v1.21.0...v1.22.0
 [1.21.0]: https://github.com/ronak-create/FableCut/compare/v1.20.0...v1.21.0
 [1.20.0]: https://github.com/ronak-create/FableCut/compare/v1.19.0...v1.20.0
