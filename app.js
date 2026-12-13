@@ -93,7 +93,14 @@ const ANIMATABLE = ["x", "y", "scale", "rotation", "opacity", "volume", "pan", "
   "fontSize", "letterSpacing", "glow", "anchorX", "anchorY", "trimStart", "trimEnd", "trimOffset", "pathOffset"];
 const TRANSITIONS = ["none", "fade", "slide-left", "slide-right", "slide-up", "slide-down",
   "zoom", "wipe", "wipe-right", "wipe-up", "wipe-down", "iris", "spin", "blur", "whip",
-  "glitch", "pop"];
+  "glitch", "pop",
+  "dip-black", "dip-white", "flash", "cross-zoom", "zoom-spin", "whip-up", "whip-down", "drop",
+  "flip-x", "flip-y", "squeeze", "rotate", "shake",
+  "wipe-diagonal", "wipe-diagonal-reverse", "barn-door", "barn-door-vertical", "clock",
+  "blinds", "blinds-vertical", "heart", "star", "diamond"];
+/* Transitions that cut the picture to a shape (clipTransitionShape draws them) */
+const SHAPE_TRANSITIONS = new Set(["wipe-diagonal", "wipe-diagonal-reverse", "barn-door", "barn-door-vertical", "clock",
+  "blinds", "blinds-vertical", "heart", "star", "diamond"]);
 const TEXT_ANIMS = ["none", "typewriter", "word-pop", "word-slide", "karaoke", "highlight",
   "letter-pop", "wave", "bounce", "shake",
   "clip-reveal", "zoom-in", "font-cut", "rise-mask"];
@@ -115,6 +122,39 @@ const FILTER_PRESETS = {
   cyberpunk: { saturation: 140, hue: 12, contrast: 118, temperature: -15, vignette: 25 },
   sunset: { temperature: 24, tint: 6, brightness: 105, saturation: 116, contrast: 104, vignette: 20 },
   midnight: { temperature: -24, brightness: 88, contrast: 122, saturation: 94, vignette: 38 },
+  // everyday
+  fresh: { brightness: 104, saturation: 112, contrast: 104, temperature: -4 },
+  "soft-skin": { brightness: 105, contrast: 92, saturation: 96, temperature: 6, blur: 0.3 },
+  "bright-day": { brightness: 110, contrast: 106, saturation: 110 },
+  clean: { contrast: 108, saturation: 102, brightness: 102 },
+  // food
+  tasty: { saturation: 126, contrast: 108, temperature: 12, brightness: 103 },
+  golden: { temperature: 34, tint: 4, saturation: 112, brightness: 104, vignette: 12 },
+  crisp: { contrast: 122, saturation: 108, brightness: 101 },
+  // places
+  "vivid-sky": { saturation: 128, temperature: -14, contrast: 110 },
+  "lush-green": { saturation: 122, tint: 14, hue: 6, contrast: 104 },
+  desert: { temperature: 30, saturation: 92, contrast: 106, sepia: 10 },
+  ocean: { temperature: -22, tint: -6, saturation: 118, hue: -4 },
+  // retro
+  "70s": { sepia: 28, saturation: 112, temperature: 18, contrast: 94, vignette: 24 },
+  "80s": { saturation: 136, hue: -10, contrast: 112, tint: -8 },
+  "90s-cam": { saturation: 88, contrast: 90, brightness: 106, temperature: 8, blur: 0.4, vignette: 18 },
+  polaroid: { contrast: 88, brightness: 108, saturation: 90, temperature: 10, tint: -4, sepia: 12 },
+  "sepia-tone": { sepia: 80, contrast: 104, brightness: 102 },
+  // mood
+  moody: { brightness: 90, contrast: 118, saturation: 82, temperature: -8, vignette: 34 },
+  dusk: { temperature: 16, tint: 10, brightness: 94, saturation: 108, vignette: 28 },
+  rainy: { temperature: -18, saturation: 78, contrast: 94, brightness: 96 },
+  "neon-night": { saturation: 150, contrast: 120, hue: 18, temperature: -20, brightness: 94 },
+  pastel: { saturation: 74, brightness: 112, contrast: 86, tint: -4 },
+  matte: { contrast: 82, brightness: 106, saturation: 92 },
+  // black and white, and toned
+  "bw-high": { grayscale: 100, contrast: 145 },
+  "bw-film": { grayscale: 100, contrast: 116, sepia: 8, vignette: 26 },
+  silver: { grayscale: 100, contrast: 100, brightness: 112 },
+  cyanotype: { saturation: 30, temperature: -90, tint: 8, contrast: 112, brightness: 104 },   // blue print: a cold shift, mostly desaturated
+  "faded-film": { contrast: 84, saturation: 80, brightness: 108, sepia: 14, vignette: 20 },
 };
 const SYSTEM_FONTS = ["Segoe UI", "Arial", "Georgia", "Impact", "Courier New",
   "Trebuchet MS", "Verdana", "Times New Roman", "Comic Sans MS", "Consolas"];
@@ -139,7 +179,7 @@ const FONT_CUT_DEFAULT = ["Anton", "Bebas Neue", "Archivo Black", "Oswald", "Imp
 const STYLE_RESET = {   // decorative props a style owns; reset before applying
   color2: "", glow: 0, glowColor: "", strokeWidth: 0, bgColor: "#000000", bgOpacity: 0,
   rotation: 0, letterSpacing: 0, uppercase: false, italic: false, textShadow: 12,
-  fontCutSet: undefined, align: "center", weight: 0, strokeColor: "#000000", highlightColor: "#ffd166",
+  fontCutSet: undefined, align: "center", weight: 0, strokeColor: "#000000", highlightColor: "#ffd166", bgShape: "lines",
 };
 const TITLE_STYLES = {
   plain: { label: "Plain", place: "center", props: { font: "Segoe UI", fontSize: 72, bold: true, color: "#ffffff", textAnim: "none" } },
@@ -163,9 +203,26 @@ const TITLE_STYLES = {
   sticker: { label: "Sticker", place: "lower", props: { font: "Fredoka", fontSize: 80, bold: false, weight: 700, color: "#ffffff", bgColor: "#7b6cff", bgOpacity: 1, rotation: -2, textShadow: 0, textAnim: "word-pop" } },
   glitch: { label: "Glitch", place: "center", props: { font: "Russo One", fontSize: 100, bold: false, uppercase: true, color: "#e8f9ff", glow: 30, glowColor: "#ff2e63", letterSpacing: 2, textAnim: "shake" } },
   cinematic: { label: "Cinematic", place: "center", props: { font: "Cormorant Garamond", fontSize: 84, bold: false, weight: 500, uppercase: true, color: "#f2efe9", letterSpacing: 14, textShadow: 8, textAnim: "rise-mask" } },
+  stencil: { label: "Stencil", place: "center", props: { font: "Saira Stencil One", fontSize: 104, bold: false, uppercase: true, color: "#f2c94c", letterSpacing: 4, textShadow: 10, textAnim: "clip-reveal" } },
+  gradientPop: { label: "Gradient pop", place: "center", props: { font: "Poppins", fontSize: 104, bold: false, weight: 800, color: "#ff6ec7", color2: "#7b6cff", textShadow: 14, textAnim: "word-pop" } },
+  chalk: { label: "Chalk", place: "center", props: { font: "Cabin Sketch", fontSize: 104, bold: false, color: "#f5f5f0", textShadow: 4, textAnim: "letter-pop" } },
+  marker: { label: "Marker", place: "lower-left", props: { font: "Permanent Marker", fontSize: 88, bold: false, color: "#ffffff", rotation: -2, textShadow: 12, textAnim: "word-slide" } },
+  newspaper: { label: "Newspaper", place: "lower", props: { font: "Playfair Display", fontSize: 64, bold: false, weight: 900, color: "#111111", bgColor: "#f4f1ea", bgOpacity: 1, bgShape: "box", textShadow: 0, textAnim: "clip-reveal" } },
+  tech: { label: "Tech", place: "center", props: { font: "Orbitron", fontSize: 84, bold: false, weight: 700, uppercase: true, color: "#e6fdff", glow: 25, glowColor: "#00e5ff", letterSpacing: 6, textAnim: "typewriter" } },
+  softGlow: { label: "Soft glow", place: "center", props: { font: "Quicksand", fontSize: 92, bold: false, weight: 600, color: "#fff7e6", glow: 35, glowColor: "#ffcf8a", textAnim: "zoom-in" } },
+  slab: { label: "Slab", place: "lower", props: { font: "Alfa Slab One", fontSize: 92, bold: false, color: "#ffffff", strokeWidth: 4, strokeColor: "#222222", textShadow: 16, textAnim: "rise-mask" } },
+  editorial: { label: "Editorial", place: "lower-left", props: { font: "DM Serif Display", fontSize: 88, bold: false, italic: true, color: "#ffffff", textShadow: 10, textAnim: "clip-reveal" } },
+  bubble: { label: "Bubble", place: "center", props: { font: "Baloo 2", fontSize: 104, bold: false, weight: 800, color: "#ffffff", strokeWidth: 10, strokeColor: "#ff5fa2", textShadow: 0, textAnim: "bounce" } },
+  retroGame: { label: "Retro game", place: "center", props: { font: "Press Start 2P", fontSize: 56, bold: false, color: "#ffe66d", strokeWidth: 4, strokeColor: "#1b1b3a", textShadow: 0, textAnim: "typewriter" } },
+  signature: { label: "Signature", place: "lower-left", props: { font: "Allura", fontSize: 120, bold: false, color: "#ffffff", textShadow: 8, textAnim: "clip-reveal" } },
+  rounded: { label: "Rounded tag", place: "lower", props: { font: "Nunito", fontSize: 68, bold: false, weight: 900, color: "#111111", bgColor: "#ffd166", bgOpacity: 1, textShadow: 0, textAnim: "word-pop" } },
+  bigCaps: { label: "Big caps", place: "center", props: { font: "Oswald", fontSize: 140, bold: false, weight: 700, uppercase: true, color: "#ffffff", letterSpacing: 1, textShadow: 20, textAnim: "zoom-in" } },
+  sunsetGradient: { label: "Sunset gradient", place: "center", props: { font: "Archivo Black", fontSize: 100, bold: false, uppercase: true, color: "#ffd166", color2: "#ff4d6d", textShadow: 14, textAnim: "word-slide" } },
+  lowerBar: { label: "Lower bar", place: "lower-left", props: { font: "Lato", fontSize: 60, bold: false, weight: 700, color: "#ffffff", bgColor: "#e63946", bgOpacity: 1, bgShape: "box", textShadow: 0, textAnim: "rise-mask" } },
 };
 const STYLE_CYCLE = ["impact", "elegant", "kinetic", "neon", "handwritten", "serifDrop", "boldRise", "luxury",
-  "popOutline", "boxed", "comic", "typewriter", "script", "sticker", "cinematic"];
+  "popOutline", "boxed", "comic", "typewriter", "script", "sticker", "cinematic",
+  "slab", "editorial", "bigCaps", "softGlow", "marker", "gradientPop", "lowerBar"];
 const AUDIO_EXT = /\.(mp3|wav|ogg|m4a|aac|flac|mpeg)$/i;
 const VIDEO_EXT = /\.(mp4|webm|mov|mkv|m4v)$/i;
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif)$/i;
@@ -1854,9 +1911,12 @@ async function syncFromServer(force, opts = {}) {
   fetchEncodeProfiles();
   const seq = runtime.syncSeq = (runtime.syncSeq || 0) + 1, saves = runtime.saves;
   try {
-    const res = await inTime(fetch("/api/project", { cache: "no-store" }));
-    if (!res.ok) return;
-    const data = await inTime(res.json());
+    let res, data;
+    try {
+      res = await inTime(fetch("/api/project", { cache: "no-store" }));
+      if (!res.ok) return retrySync(force);
+      data = await inTime(res.json());
+    } catch { return retrySync(force); }
     if (!opts.saving && saves !== runtime.saves) return holdSync(force);   // a save went out meanwhile: this answer may be from before it
     if (seq !== runtime.syncSeq) return;   // a newer reload is on its way: this answer may be older than it
     if (!data || !Array.isArray(data.clips)) return;
@@ -1929,6 +1989,14 @@ async function syncFromServer(force, opts = {}) {
     if (opts.saving) probeMissingMeta(); else await probeMissingMeta();   // a save waiting on this reload doesn't wait for files to load
     return true;
   } catch { }
+  return false;
+}
+/* The read failed (server busy or restarting): the change still waits, and is read again shortly. */
+function retrySync(force) {
+  runtime.pendingSync = true;
+  if (force) runtime.pendingForce = true;
+  clearTimeout(syncRetry);
+  syncRetry = setTimeout(() => { if (runtime.pendingSync) syncFromServer(); }, 2000);
   return false;
 }
 /** A field in the Inspector typed into but not committed (some take a value only on change): committed now, so a
@@ -2654,6 +2722,7 @@ function removeMediaFromBin(m) {
   if (elsewhere) { toast(`It's used in the sequence “${elsewhere.name}” — remove its clips there first`); return; }
   pushUndo(JSON.stringify({ clips: project.clips, markers: project.markers || [], comps: project.comps || [], media: project.media }));   // undo brings the media back too
   project.media = project.media.filter((x) => x.id !== m.id);
+  for (const c of project.clips) if (c.mediaId === m.id) releaseClipEl(c.id);   // its players (and a sound still playing late) go too, as a deleted clip's do
   project.clips = project.clips.filter((c) => c.mediaId !== m.id);
   // and its clips inside comps (and on the main timeline while a comp is open)
   project.comps = (project.comps || []).map((cp) => ({ ...cp, clips: (cp.clips || []).filter((c) => c.mediaId !== m.id) }));
@@ -5911,7 +5980,8 @@ function startFadeGripGesture(e, c, side) {
     window.removeEventListener("pointerup", onUp);
     hideTrimReadout();
     state.gesture = false;
-    if (moved) scheduleSave();
+    if (moved) scheduleSave();   // the save, once answered, runs a change that waited
+    else if (runtime.pendingSync) syncFromServer();   // nothing to save: run it now
     renderInspector();
   };
   window.addEventListener("pointermove", onMove);
@@ -6653,6 +6723,7 @@ els.ruler.addEventListener("pointermove", (e) => {
 
 function setTime(t) {
   state.time = clamp(t, 0, Math.max(projDur(), 0));
+  stopLateVoices();   // a seek ends sounds playing late (see syncMedia): they belong to where the playhead was
   seekMediaWhilePaused();
   if (state.audioHold) scheduleAudioHoldRefresh();
 }
@@ -6813,6 +6884,21 @@ function openMarkerEditor(mk, clientX, clientY) {
     `<button type="button" class="ctx-item marker-del"><span>Delete marker</span></button>`;
   const input = menu.querySelector(".marker-name");
   input.value = mk.label || "";
+  // a change from outside replaces the marker objects: keep editing the one at this marker's time,
+  // in the same project, sequence and composition, and only while no other marker shares that time
+  const t0 = mk.t;
+  const where = () => [runtime.projectId, project.sequence, (state.compCtx?.path || []).join("/")].join("|");
+  const where0 = where();
+  const cur = () => {
+    if (where() !== where0) return null;   // another project, sequence or composition is open now
+    const list = project.markers || [];
+    if (list.includes(mk)) return mk;
+    const at = list.filter((x) => Math.abs(x.t - t0) < 1e-6);
+    if (at.length !== 1) return null;   // gone, or which one it was can't be told
+    mk = at[0];
+    named = false;   // the change from outside is its own undo step: what is typed next starts a new one
+    return mk;
+  };
   const syncSwatches = () => {
     for (const b of menu.querySelectorAll(".marker-swatch"))
       b.classList.toggle("on", b.dataset.color === (mk.color || "gold"));
@@ -6820,22 +6906,26 @@ function openMarkerEditor(mk, clientX, clientY) {
   syncSwatches();
   let named = false;
   input.addEventListener("input", () => {
+    const m = cur();
+    if (!m) { hideTrackCtxMenu(); return; }   // it was removed meanwhile
     if (!named) { pushUndo(); named = true; }
     const label = input.value.trim().slice(0, 80);
-    if (label) mk.label = label; else delete mk.label;
+    if (label) m.label = label; else delete m.label;
     scheduleSave();
   });
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") hideTrackCtxMenu(); });
   menu.querySelector(".marker-swatches").addEventListener("click", (e) => {
     const b = e.target.closest("[data-color]");
     if (!b) return;
+    const m = cur();
+    if (!m) { hideTrackCtxMenu(); return; }
     pushUndo();
-    if (b.dataset.color === "gold") delete mk.color; else mk.color = b.dataset.color;
+    if (b.dataset.color === "gold") delete m.color; else m.color = b.dataset.color;
     syncSwatches();
     scheduleSave();
   });
   menu.querySelector(".marker-del").addEventListener("click", () => {
-    const i = (project.markers || []).indexOf(mk);
+    const i = cur() ? project.markers.indexOf(mk) : -1;
     if (i >= 0) { pushUndo(); project.markers.splice(i, 1); scheduleSave(); }
     hideTrackCtxMenu();
   });
@@ -8033,8 +8123,8 @@ function setMonitorMode(mode) {
   if (mode === "program") {
     pauseSource();
   } else {
-    // Leaving Program for Source — stop sequence playback
-    if (state.playing) pause();
+    // Leaving Program for Source — stop sequence playback, and a sound still finishing after its end
+    if (state.playing) pause(); else stopLateVoices();
   }
   state.monitorMode = mode;
   syncMonitorModeUI();
@@ -8259,7 +8349,7 @@ async function playSource() {
     toast("Double-click a clip in Project or the timeline to load Source");
     return;
   }
-  if (state.playing) pause();
+  if (state.playing) pause(); else stopLateVoices();   // the timeline's sound, also one finishing after its end
   if (state.audioHold) setAudioHold(false);
   const dur = sourceDur();
   const end = state.source.out != null ? Math.min(state.source.out, dur) : dur;
@@ -8278,7 +8368,9 @@ async function playSource() {
   audio.ctx.resume();
   state.source.playing = true;
   syncPlayButton();
-  noteActivity();
+  noteActivity();   // may wake the loop, which clears the frame clock
+  lastTs = performance.now();   // the clock starts here, with the media
+  syncSourceMedia();   // start the media with the clock, without waiting a frame
 }
 function toggleTransportPlay() {
   // Space always resumes forward — drop a reverse / crawl rate left by J or K+L
@@ -8667,6 +8759,7 @@ function getClipEl(c) {
   return el;
 }
 function releaseClipEl(id) {
+  stopLateVoice(id);   // a sound it was still playing late goes with it
   const el = runtime.clipEls.get(id);
   if (el) { try { el.pause(); el.src = ""; } catch { } runtime.clipEls.delete(id); }
   const chain = runtime.clipGain.get(id);
@@ -9697,7 +9790,7 @@ function buildTranscriptPage() {
       </div>
       <div class="tr-row">
         <span class="tr-lbl">Captions</span>
-        <select data-tr-cap-style title="The look: subtitle on a dark bar, karaoke (words light up as said), highlight (the word being said in colour), word pop (a few big words at a time)">${Object.entries(FableCutCaptions.STYLES).map(([k, st]) =>
+        <select data-tr-cap-style title="The captions' look: subtitle, karaoke (words light up as said), highlight (the word being said in colour), word pop, boxed, neon, minimal, comic, typed or bold yellow">${Object.entries(FableCutCaptions.STYLES).map(([k, st]) =>
           `<option value="${k}" ${k === (set.captionStyle || FableCutCaptions.DEFAULT_STYLE) ? "selected" : ""}>${st.label}</option>`).join("")}</select>
         <button type="button" class="btn tiny" data-tr-cap-add title="Make captions from these words, timed word by word, on a video lane above the edit (replaces the captions there; one undo step)">Add captions</button>
         <button type="button" class="btn tiny" data-tr-cap-file="srt" title="Download the timeline's captions as a SubRip file">SRT</button>
@@ -10014,7 +10107,9 @@ function placeCaptions(list, styleKey, from) {
   project.clips = project.clips.filter((c) => !oldIds.has(c.id));
   for (const id of oldIds) state.selIds.delete(id);
   if (oldIds.has(state.selId)) state.selId = null;
-  for (const cue of list) project.clips.push({ ...C.clip(cue, { style: styleKey, width: project.width, height: project.height, track }), id: "c_" + uid() });
+  const placed = list.map((cue) => ({ ...C.clip(cue, { style: styleKey, width: project.width, height: project.height, track }), id: "c_" + uid() }));
+  for (const pc of placed) project.clips.push(pc);   // not push(...placed): a long import must not become an argument limit
+  for (const fam of new Set(placed.map((c) => c.props && c.props.font).filter(Boolean))) ensureFont(String(fam));   // the preview needs the style's face now, not after the next reload
   pushUndo(snap);
   pruneSelection();
   state.dirtyTimeline = true;
@@ -11237,15 +11332,19 @@ function play() {
     state.time = 0;
   }
   state.playing = true;
+  stopLateVoices();   // a sound still finishing after the last play stopped at the end
   syncPlayButton();
-  noteActivity();
+  noteActivity();   // may wake the loop, which clears the frame clock
+  lastTs = performance.now();   // the clock starts here, with the media (loop takes a negative first step as 0)
   syncMedia(); // start active seeks + cut lookahead without waiting a RAF
 }
-function pause() {
+/** `keepLate`: playback ran into the end; sounds playing late (see syncMedia) finish their turn instead of stopping. */
+function pause({ keepLate = false } = {}) {
   if (state.audioHold) setAudioHold(false);
   state.playing = false;
+  if (keepLate) keepLateVoices(); else stopLateVoices();
   syncPlayButton();
-  for (const el of runtime.clipEls.values()) { if (!el.paused) el.pause(); }
+  for (const [id, el] of runtime.clipEls) { if (!el.paused && !lateVoices.has(id)) el.pause(); }
   if (state.exporting) finishExport(false);
 }
 
@@ -11375,6 +11474,7 @@ function setAudioHold(on) {
     if (state.playing || state.source.playing) {
       // Pause without going through pause() (that would clear hold).
       state.playing = false;
+      stopLateVoices();
       pauseSource();
       syncPlayButton();
       for (const el of runtime.clipEls.values()) { if (!el.paused) el.pause(); }
@@ -11427,7 +11527,31 @@ function activeAt(c, t) { return t >= c.start && t < clipEnd(c); }
    stale frame) until `seeked`. Frame-step hides it because pause seeks settle. */
 const VIDEO_PREFETCH_SEC = 0.85;
 
-function syncMedia() {
+/* Audio clips a long frame jumped right over (a short sound effect that began and ended between two frames):
+   clip id → {from, until, rate}: when its late play began and ends (performance.now()), and the preview rate it
+   plays at. They play late rather than not at all. `tail`: playback stopped at the end meanwhile, and a timer
+   ends the sound on time. */
+const lateVoices = new Map();
+function stopLateVoice(id) {
+  const late = lateVoices.get(id);
+  if (!late) return;
+  clearTimeout(late.timer);
+  lateVoices.delete(id);
+  const el = runtime.clipEls.get(id);
+  if (el && !el.paused) el.pause();
+  muteClipChain(runtime.clipGain.get(id));
+}
+function stopLateVoices() { for (const id of [...lateVoices.keys()]) stopLateVoice(id); }
+function keepLateVoices() {
+  const now = performance.now();
+  for (const [id, late] of lateVoices) {
+    late.tail = true;
+    clearTimeout(late.timer);
+    late.timer = setTimeout(() => { if (lateVoices.get(id) === late) stopLateVoice(id); }, Math.max(0, late.until - now));
+  }
+}
+/** `from`: where the playhead was before this frame's step (loop passes it while playing; other callers don't). */
+function syncMedia(from = null) {
   const t = state.time;
   const rate = playRate();
   if (runtime.audio) animateMixFx(runtime.audio, t);
@@ -11455,6 +11579,37 @@ function syncMedia() {
       if (chain?.vol) driveClipChain(chain, c, p, t);
       else el.volume = clamp(clipAudioGain(p), 0, 1);
     } else {
+      if (state.playing && !reversing && enabled && c.kind === "audio" && from != null &&
+          c.start > from && c.start <= t && !lateVoices.has(c.id)) {
+        // This frame's step went from before the clip's start to past its end: start it now, from its In
+        const p = evalProps(c, c.start);
+        const eff = clamp(clamp(+p.speed || 1, 0.1, 8) * rate, 0.0625, 16);
+        try { el.playbackRate = eff; el.currentTime = mediaTimeAt(c, c.start); } catch {}
+        el.play().catch(() => {});
+        const chain = runtime.clipGain.get(c.id);
+        if (chain?.vol) driveClipChain(chain, c, p, c.start);
+        else el.volume = clamp(clipAudioGain(p), 0, 1);
+        const now = performance.now(), r = Math.max(rate, 0.0625);
+        lateVoices.set(c.id, { from: now, until: now + c.duration * 1000 / r, rate: r });
+        continue;
+      }
+      const late = lateVoices.get(c.id);
+      if (late) {
+        const now = performance.now();
+        // still playing its late turn (also after playback stopped at the end, on the frame that jumped it)
+        if ((late.tail || (state.playing && !reversing)) && enabled && now < late.until) {
+          // its fades and keyframes follow the time it has played, at its own rate, not the timeline (which is past it)
+          const tt = Math.min(c.start + (now - late.from) / 1000 * late.rate, clipEnd(c) - 1e-3);
+          const p = evalProps(c, tt), chain = runtime.clipGain.get(c.id);
+          const eff = clamp(clamp(+p.speed || 1, 0.1, 8) * late.rate, 0.0625, 16);   // a speed ramp keeps ramping
+          if (el.playbackRate !== eff) { try { el.playbackRate = eff; } catch {} }
+          if (chain?.vol) driveClipChain(chain, c, p, tt);
+          else el.volume = clamp(clipAudioGain(p), 0, 1);
+          continue;
+        }
+        clearTimeout(late.timer);
+        lateVoices.delete(c.id);
+      }
       if (!el.paused) el.pause();
       muteClipChain(runtime.clipGain.get(c.id));
       // Paused preview: keep decode head on the frame under the playhead.
@@ -11599,7 +11754,83 @@ function applyTransition(p, type, k, W, H, dir, audioG = null) {
       p.scale = (+p.scale || 1) * Math.max(0.001, backOut(1 - k));
       p.opacity *= Math.min(1, (1 - k) * 2.5);
       break;
+    case "dip-black": // the picture goes to black (not transparent), so it dips through black over whatever is under it
+      p.brightness = (p.brightness == null || isNaN(+p.brightness) ? 100 : +p.brightness) * (1 - k); p.volume *= audioG ?? 1 - k; break;
+    case "dip-white": // the picture goes to white: buildFilter mixes it toward white (a brightness gain can't lift black)
+      p._whiteMix = Math.min(1, (p._whiteMix || 0) + k);
+      p.volume *= audioG ?? 1 - k; break;
+    case "flash":
+      p.brightness = (p.brightness == null || isNaN(+p.brightness) ? 100 : +p.brightness) * (1 + 3 * k); p.opacity *= 1 - k * k; break;
+    case "cross-zoom":
+      p.scale = (+p.scale || 1) * (1 + 1.5 * k); p.blur = (+p.blur || 0) + k * 20;
+      p.opacity *= 1 - k * k; p.volume *= audioG ?? 1 - k; break;
+    case "zoom-spin":
+      p.scale = (+p.scale || 1) * (1 + 1.2 * k); p.rotation = (+p.rotation || 0) + dir * k * 90; p.opacity *= 1 - k; break;
+    case "whip-up":
+      p.y = (+p.y || 0) - dir * EASE["ease-in"](k) * H * 1.4; p.blur = (+p.blur || 0) + k * 16; break;
+    case "whip-down":
+      p.y = (+p.y || 0) + dir * EASE["ease-in"](k) * H * 1.4; p.blur = (+p.blur || 0) + k * 16; break;
+    case "drop": // falls out of the bottom (in: drops in from the top)
+      p.y = (+p.y || 0) + dir * EASE["ease-in"](k) * H; p.opacity *= 1 - k * k; break;
+    case "flip-x": p._sx = (p._sx ?? 1) * Math.cos(k * Math.PI / 2); break;   // turns edge-on, like a card (an entrance and an exit overlapping multiply)
+    case "flip-y": p._sy = (p._sy ?? 1) * Math.cos(k * Math.PI / 2); break;
+    case "squeeze": p._sx = (p._sx ?? 1) * (1 - k); p.opacity *= 1 - k * k; break;
+    case "rotate":
+      p.rotation = (+p.rotation || 0) + dir * k * 45; p.scale = (+p.scale || 1) * (1 - 0.2 * k); p.opacity *= 1 - k; break;
+    case "shake": // deterministic jitter that grows as it goes
+      p.x = (+p.x || 0) + Math.sin(k * 90) * k * W * 0.03;
+      p.y = (+p.y || 0) + Math.cos(k * 70) * k * H * 0.02;
+      p.opacity *= 1 - k * k; break;
+    default:
+      if (SHAPE_TRANSITIONS.has(type)) (p._shapes || (p._shapes = [])).push([type, k]);   // an entrance and an exit overlapping both cut
   }
+}
+/* The part of the canvas a clip still shows during a shape transition at k (0 = all of it, 1 = none):
+   a clip path set on ctx2d, in canvas space, before the clip's own transform (like wipe and iris). */
+function clipTransitionShape(type, k, W, H) {
+  const c = ctx2d, cx = W / 2, cy = H / 2;
+  c.beginPath();
+  if (type === "wipe-diagonal" || type === "wipe-diagonal-reverse") {
+    // keep where u + v >= 2k, u and v the position across and down (0…1); reverse runs from the top right
+    const d = 2 * k, X = (u) => (type === "wipe-diagonal-reverse" ? 1 - u : u) * W, Y = (v) => v * H;
+    const pts = d <= 1 ? [[d, 0], [1, 0], [1, 1], [0, 1], [0, d]] : [[1, d - 1], [1, 1], [d - 1, 1]];
+    pts.forEach(([u, v], i) => (i ? c.lineTo(X(u), Y(v)) : c.moveTo(X(u), Y(v))));
+    c.closePath();
+  } else if (type === "barn-door") {
+    const w = (W / 2) * (1 - k);
+    c.rect(0, 0, w, H); c.rect(W - w, 0, w, H);
+  } else if (type === "barn-door-vertical") {
+    const h = (H / 2) * (1 - k);
+    c.rect(0, 0, W, h); c.rect(0, H - h, W, h);
+  } else if (type === "clock") {
+    if (k < 1) { c.moveTo(cx, cy); c.arc(cx, cy, Math.hypot(W, H), -Math.PI / 2 + k * Math.PI * 2, Math.PI * 1.5); c.closePath(); }
+  } else if (type === "blinds" || type === "blinds-vertical") {
+    const n = 8;
+    for (let i = 0; i < n; i++) {
+      if (type === "blinds") { const h = H / n; c.rect(0, i * h + k * h, W, h * (1 - k)); }
+      else { const w = W / n; c.rect(i * w + k * w, 0, w * (1 - k), H); }
+    }
+  } else {   // heart, star, diamond: an iris in that shape, closing on the centre
+    // the heart's notch dips 5/17 of r below its top: open, it must still clear the frame's top edge, or the
+    // top centre pops in when the shape is removed at k = 0
+    const open = type === "heart" ? Math.max(Math.hypot(W, H) * 0.7, 3.6 * cy) : Math.hypot(W, H) * (type === "star" ? 1.05 : 0.75);
+    const r = (k >= 1 ? 0 : Math.max(0.01, 1 - k)) * open;   // closed all the way at k = 1: nothing of the picture shows
+    if (type === "diamond") {
+      c.moveTo(cx, cy - r); c.lineTo(cx + r, cy); c.lineTo(cx, cy + r); c.lineTo(cx - r, cy);
+    } else if (type === "star") {
+      for (let i = 0; i < 10; i++) {
+        const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r * 0.45 : r;
+        i ? c.lineTo(cx + rr * Math.cos(a), cy + rr * Math.sin(a)) : c.moveTo(cx + rr * Math.cos(a), cy + rr * Math.sin(a));
+      }
+    } else {   // the classic heart curve, 64 points
+      for (let i = 0; i < 64; i++) {
+        const t = i / 64 * Math.PI * 2, x = 16 * Math.sin(t) ** 3, y = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+        i ? c.lineTo(cx + x * r / 17, cy + y * r / 17) : c.moveTo(cx + x * r / 17, cy + y * r / 17);
+      }
+    }
+    c.closePath();
+  }
+  c.clip();
 }
 /* Translation the in/out transition envelopes add on top of the keyframed
    props at timeline time t — probed through applyTransition itself, so it can
@@ -12280,6 +12511,7 @@ function buildFilter(p) {
   if (p.grayscale) parts.push(`grayscale(${p.grayscale}%)`);
   if (p.sepia) parts.push(`sepia(${p.sepia}%)`);
   if (p.invert) parts.push(`invert(${p.invert}%)`);
+  if (p._whiteMix > 0) parts.push("invert(100%)", `brightness(${Math.max(0, 1 - p._whiteMix) * 100}%)`, "invert(100%)");   // c → 1 − (1 − c)(1 − k): toward white, alpha kept
   return parts.length ? parts.join(" ") : "none";
 }
 /** Active, enabled clips across enabled video tracks at time `t`, in compositing order
@@ -12339,8 +12571,8 @@ function anchorScreenPt(c, p, W, H, t = state.time) {
    handle to rotate. Maps gestures straight onto props.x/y/scale/rotation. */
 function clipBounds(c, p, W, H, t = state.time) {
   const box = layerBox(c, p, W, H, t), m = layerScreenMatrix(c, p, W, H, t);
-  const o = m.transformPoint(new DOMPoint(box.ox, box.oy)), k = Math.hypot(m.a, m.b) || 1;
-  return { cx: o.x, cy: o.y, hw: box.hw * k, hh: box.hh * k, rot: Math.atan2(m.b, m.a) };
+  const o = m.transformPoint(new DOMPoint(box.ox, box.oy)), k = Math.hypot(m.a, m.b) || 1, kh = Math.hypot(m.c, m.d) || 1;   // a flip / squeeze scales one axis only
+  return { cx: o.x, cy: o.y, hw: box.hw * k, hh: box.hh * kh, rot: Math.atan2(m.b, m.a) };
 }
 /** The picture's box in its drawn space (content scale applied): centre offset and half size. */
 const NULL_HALF = 40;
@@ -12382,7 +12614,10 @@ function parentScreenMatrix(c, W, H, t) {
 /** Canvas px of the clip's drawn space, before its content scale (shake left out). */
 function layerScreenMatrix(c, p, W, H, t) {
   const as = Motion.contentScale(c, p);
-  return parentScreenMatrix(c, W, H, t).translate(+p.x || 0, +p.y || 0).rotate(+p.rotation || 0)
+  const m = parentScreenMatrix(c, W, H, t).translate(+p.x || 0, +p.y || 0).rotate(+p.rotation || 0);
+  // a flip / squeeze transition scales the drawn clip, so its handles and drags must follow
+  if (p._sx != null || p._sy != null) m.scaleSelf(Math.max(0.001, p._sx ?? 1), Math.max(0.001, p._sy ?? 1));
+  return m
     .translate(-(+p.anchorX || 0) * as, -(+p.anchorY || 0) * as);
 }
 /** How much the clip's parents scale it (1 without a parent). */
@@ -12895,9 +13130,11 @@ const TEMPLATE_ICONS = {
   "Lower thirds": '<rect x="2" y="13" width="14" height="5" rx="1" fill="#ffd166"/><rect x="2" y="13" width="2" height="5" fill="#fff"/><rect x="6" y="15" width="7" height="1.4" rx=".7" fill="#111"/>',
   "Logo animations": '<circle cx="12" cy="11" r="7" fill="none" stroke="#7b6cff" stroke-width="2.2"/><rect x="9" y="8" width="6" height="6" rx="1.5" fill="#ff7ac8"/>',
   Social: '<rect x="7" y="2.5" width="10" height="19" rx="2" fill="none" stroke="#22d3ee" stroke-width="2"/><rect x="9" y="8" width="6" height="2" rx="1" fill="#fff"/><rect x="9" y="12" width="4" height="1.5" rx=".7" fill="#fff"/>',
+  Titles: '<rect x="3" y="6" width="18" height="12" rx="2" fill="none" stroke="#ffd166" stroke-width="2"/><rect x="6" y="10" width="12" height="2.4" rx="1.2" fill="#fff"/><rect x="8.5" y="13.6" width="7" height="1.4" rx=".7" fill="#ffd166"/>',
+  Callouts: '<ellipse cx="14" cy="10" rx="7" ry="5" fill="none" stroke="#ff4d6d" stroke-width="2"/><path d="M3 20c3-1 5-3 6-6" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/>',
   Saved: '<path d="M6 3h12v18l-6-4-6 4z" fill="#ffd166"/>',
 };
-/* The bin's Templates tab: lower thirds, logo animations and social layouts, then the user's own. */
+/* The bin's Templates tab: lower thirds, titles, logo animations, social layouts and callouts, then the user's own. */
 function renderTemplatesTab() {
   els.libList.innerHTML = "";
   let group = null;
@@ -13503,6 +13740,7 @@ function drawClipPicture(c, W, H, t, layered) {
     else ctx2d.rect(0, 0, W * (1 - k), H);
     ctx2d.clip();
   }
+  if (p._shapes) for (const [type, k] of p._shapes) clipTransitionShape(type, k, W, H);   // each clip() intersects with the last
   if (p._iris != null) {
     ctx2d.beginPath();
     ctx2d.arc(W / 2, H / 2, Math.max(0.01, (1 - p._iris)) * Math.hypot(W, H) * 0.55, 0, Math.PI * 2);
@@ -13517,6 +13755,7 @@ function drawClipPicture(c, W, H, t, layered) {
   if (pm) ctx2d.transform(pm[0], pm[1], pm[2], pm[3], pm[4], pm[5]);
   ctx2d.translate(+p.x || 0, +p.y || 0);
   ctx2d.rotate((p.rotation || 0) * Math.PI / 180);
+  if (p._sx != null || p._sy != null) ctx2d.scale(Math.max(0.001, p._sx ?? 1), Math.max(0.001, p._sy ?? 1));   // flip / squeeze transitions
   if (p.shake > 0) { // deterministic multi-sine handheld/impact shake
     const a = +p.shake, tt = t * clamp(+p.shakeSpeed || 8, 0.5, 40) * Math.PI * 2;
     ctx2d.translate(
@@ -16612,8 +16851,9 @@ function noteActivity() {
   if (loopSleep) { clearTimeout(loopSleep); loopSleep = 0; lastTs = null; requestAnimationFrame(loop); }
 }
 function loopBusy(now) {
+  // lateVoices: a sound the last frame jumped over still plays after the end, and its fades follow it frame by frame
   return state.playing || state.source.playing || state.exporting || state.rendering || state.audioHold ||
-    state.gesture || state.dirtyTimeline || now - lastActivity < ACTIVE_MS;
+    state.gesture || state.dirtyTimeline || lateVoices.size > 0 || now - lastActivity < ACTIVE_MS;
 }
 /* The audio graph (fx worklets, meter, convolvers) renders silence for as long
    as its context runs, which costs a realtime thread a quarter of a core.
@@ -16642,7 +16882,13 @@ function frameDue(now) {
 }
 function loop(ts) {
   if (lastTs == null) lastTs = ts;
-  const dt = Math.min(0.1, (ts - lastTs) / 1000);
+  const frame = Math.max(0, (ts - lastTs) / 1000);
+  const dt = Math.min(0.1, frame);   // meters and other animation: a stall doesn't jump them
+  // The playhead follows the wall clock, however long the frame took. Capped like dt, a slow
+  // frame (heavy footage, a busy page) held it back while the music played on, and syncMedia
+  // then seeked the music back to it about once a second: the preview crackled, the export didn't.
+  const step = frame;
+  let playFrom = null;   // the playhead before this frame's step, while playing (syncMedia catches what it jumped over)
   lastTs = ts;
   // projDur() is an O(clips) scan — compute it once per tick and reuse below
   // instead of the 2-4 independent recomputations this loop used to trigger.
@@ -16654,37 +16900,41 @@ function loop(ts) {
     if (rate < 0) { // reverse: stop at Source In (if the head is past it) or 0
       const inn = state.source.in;
       const floor = inn != null && state.source.time >= inn - 1e-4 ? inn : 0;
-      state.source.time += dt * rate;
+      state.source.time += step * rate;
       if (state.source.time <= floor) {
+        pauseSource();   // first: pausing adopts the player's own time, and the boundary must win
         state.source.time = floor;
-        pauseSource();
       }
     } else {
-      state.source.time += dt * rate;
+      state.source.time += step * rate;
       const end = sourceStopAt();
       if (state.source.time >= end) {
-        state.source.time = end;
         pauseSource();
+        state.source.time = end;
       }
     }
   } else if (state.playing) {
     const rate = playRate();
+    playFrom = state.time;
     if (rate < 0) { // reverse: stop at IN under Limit (if the playhead is past it) or 0
       const floor = playLimited() && project.inPoint != null && state.time >= project.inPoint - 1e-4
         ? project.inPoint : 0;
-      state.time += dt * rate;
+      state.time += step * rate;
       if (state.time <= floor) {
         state.time = floor;
         pause();
       }
     } else {
-      state.time += dt * rate;
+      state.time += step * rate;
       let end = playStopAt(dur);
       if (state.exporting && !state.rendering && exportWindow) end = exportWindow.end;
       if (state.time >= end) {
         state.time = end;
         if (state.exporting) finishExport(true);
-        else pause();
+        else {
+          if (!state.rendering && !isSourceMode()) syncMedia(playFrom);   // sounds this last frame jumped over start…
+          pause({ keepLate: true });   // …and finish after playback stops
+        }
       }
     }
     // keep playhead visible
@@ -16698,7 +16948,7 @@ function loop(ts) {
       syncSourceMedia();
       if (draw) drawSourceFrame();
     } else {
-      syncMedia();
+      syncMedia(playFrom);
       if (draw) drawFrame();
     }
   }
@@ -19404,7 +19654,11 @@ async function startExport(name) {
   pauseSource();
   setMonitorMode("program");
   state.playing = true;
+  stopLateVoices();   // a sound still finishing after the last play stopped at the end
   syncPlayButton();
+  noteActivity();   // may wake the loop, which clears the frame clock
+  lastTs = performance.now();   // the clock starts here, with the recording
+  syncMedia();   // start what plays at the export's first frame now, as play() does
 }
 function finishExport(keep) {
   if (!state.exporting) return;
@@ -20731,7 +20985,7 @@ const WHEEL_RIM = { lift: 0.25, gamma: 0.5, gain: 0.5, offset: 0.25 };    // Cb/
 const WHEEL_MASTER = { lift: 0.5, gamma: 1, gain: 1, offset: 0.5 };       // master slider range ±
 const colorState = { open: false, ws: "edit", pick: false, sig: "", drag: null, clipboard: null, disc: null,
   curveTab: "curves", curveCh: "y", curvePick: false, curveMark: null, cdrag: null,
-  layer: -1, layerClip: null, qualPick: false, mdrag: false };
+  layer: -1, layerClip: null, qualPick: false, mdrag: false, look: null, lookStrength: 100, lookSig: "" };
 const scopes = { slots: ["waveform", "vectorscope"], last: 0, built: false, els: [], vecColor: null,
   src: document.createElement("canvas"), tmp: document.createElement("canvas") };
 scopes.srcCtx = scopes.src.getContext("2d", { willReadFrequently: true });
@@ -20781,6 +21035,9 @@ function renderColorPage(force = false) {
     if (runtime.matte) setMatte(null, false);
     if (colorState.qualPick) setQualPick(false);
   }
+  // the Look menu shows a look only while this clip's grade is still the one it made: another clip, an edit, an
+  // undo or a reset makes it an ordinary grade, which the strength slider must not overwrite
+  if (colorState.look && (!c || colorState.lookSig !== `${c.id}|${JSON.stringify(c.props.grade || null)}`)) colorState.look = null;
   if (colorState.layer >= gradeLayers(c).length) colorState.layer = gradeLayers(c).length - 1;
   const sig = colorPageSig(c);
   if (!force && sig === colorState.sig) return;
@@ -20807,6 +21064,14 @@ function renderColorPage(force = false) {
       <button type="button" class="btn tiny" data-gact="copy" title="Copy this clip's grade">Copy</button>
       <button type="button" class="btn tiny" data-gact="paste" ${colorState.clipboard ? "" : "disabled"} title="Paste the copied grade onto the selected clips">Paste${nSel > 1 ? ` → ${nSel}` : ""}</button>
       <button type="button" class="btn tiny" data-gact="reset" title="Reset the whole grade, layers included">Reset all</button>
+    </div>
+    <div class="cp-head cp-tools cp-looks">
+      <select data-look title="A look: a ready-made primary grade (your layers stay). Fine-tune it afterwards like any grade.">
+        <option value="">Look…</option>${Object.entries(Color.LOOKS).map(([k, L]) =>
+          `<option value="${k}" ${k === colorState.look ? "selected" : ""}>${escapeHtml(L.label)}</option>`).join("")}
+      </select>
+      <input type="range" data-look-strength min="0" max="100" step="1" value="${colorState.lookStrength}" ${colorState.look ? "" : "disabled"} title="How strong the look is">
+      <span class="cp-look-pct" data-look-pct>${colorState.lookStrength}%</span>
     </div>
     ${layersStripHtml(c)}
     ${layerSectionsHtml(c)}
@@ -20946,6 +21211,42 @@ function bindColorPage(c) {
       const vals = [0, 0, 0, cur[3]];
       pushUndo(); writeGrade(c, { [w]: vals }); drawWheel(w, vals);
     });
+  }
+  /* Looks: the chosen look at the strength set replaces the primary grade; layers stay */
+  const applyLook = () => {
+    if (!colorState.look) return;
+    const g = Color.lookGrade(colorState.look, colorState.lookStrength / 100), layers = c.props.grade && c.props.grade.layers;
+    const next = Color.normalizeGrade({ ...(g || {}), ...(layers ? { layers } : {}) });
+    if (next) c.props.grade = next; else delete c.props.grade;
+    colorState.layer = -1;   // the primary: a layer's matte or colour pick no longer applies
+    if (runtime.matte) setMatte(null, false);
+    if (colorState.qualPick) setQualPick(false);
+    colorState.lookSig = `${c.id}|${JSON.stringify(c.props.grade || null)}`;
+    colorState.sig = colorPageSig(c);
+    scheduleSave();
+  };
+  const lookSel = root.querySelector("[data-look]"), lookStr = root.querySelector("[data-look-strength]");
+  if (lookSel) lookSel.addEventListener("change", () => {
+    if (!guard()) { renderColorPage(true); return; }
+    colorState.look = lookSel.value || null;
+    if (colorState.look) { pushUndo(); applyLook(); }
+    renderColorPage(true);
+  });
+  if (lookStr) {
+    let undone = false;   // one undo step per drag or per key press, never two
+    lookStr.addEventListener("pointerdown", () => { if (colorState.look && guard()) { pushUndo(); undone = true; } });
+    // the slider's own keys adjust it; they must not reach the window's playhead shortcuts
+    lookStr.addEventListener("keydown", (e) => { if (/^(Arrow(Left|Right|Up|Down)|Home|End|PageUp|PageDown)$/.test(e.key)) e.stopPropagation(); });
+    lookStr.addEventListener("input", () => {
+      if (isGroupLocked(c)) return;
+      // a manual grade edit since the look was applied makes it an ordinary grade: the slider must not overwrite it
+      if (colorState.look && colorState.lookSig !== `${c.id}|${JSON.stringify(c.props.grade || null)}`) { colorState.look = null; renderColorPage(true); return; }
+      if (!undone) { pushUndo(); undone = true; }
+      colorState.lookStrength = +lookStr.value;
+      root.querySelector("[data-look-pct]").textContent = lookStr.value + "%";
+      applyLook();
+    });
+    lookStr.addEventListener("change", () => { undone = false; renderColorPage(true); });
   }
   for (const b of root.querySelectorAll("[data-gact]")) b.addEventListener("click", () => {
     const a = b.dataset.gact;

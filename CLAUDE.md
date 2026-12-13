@@ -64,7 +64,7 @@ Every Claude Code session then has these tools:
   read them on the timeline, find a phrase and cut it out. See "Transcripts and
   text-based editing" below.
 - `fablecut_captions` — caption clips from the transcript, timed word by word (subtitle,
-  karaoke, highlight, word pop); export or import SRT / WebVTT. See "Captions" below.
+  karaoke, highlight, word pop and six more styles); export or import SRT / WebVTT. See "Captions" below.
 - `fablecut_export` — render the timeline to a file in `exports/` with the editor's own
   Fast export (open tab, or headless Chrome / Edge). See "Export" below.
 - `fablecut_scopes` — measure the graded picture at a moment (levels, clipping, colour
@@ -232,9 +232,50 @@ Rules:
 - New media entries may omit `duration` — the browser probes it and writes it back.
   If you need the duration yourself, re-read `project.json` after a second or two,
   or probe with ffprobe.
-- The user may be editing while you write. An edit that isn't saved yet is merged with
-  your change, property by property (a clip's track, start, duration and in count as
-  one); where both changed the same thing, the user's is kept. While they drag or type, your change waits until their hands are free.
+- The user may be editing while you write: see "Editing at the same time" below.
+
+### Editing at the same time
+
+The user and an agent can edit one timeline at once; nothing is locked while
+either works. What happens when their changes meet:
+
+- **In the editor**, an edit the user hasn't saved yet (a drag in progress, a
+  title being typed, anything from the last moment) is merged with your change,
+  property by property. A clip's place in time (its track, start, duration and
+  in) counts as one value, since half of one move and half of another would be a
+  move nobody made. Where you both changed the same thing, the user's is kept.
+  Markers have no id, so they are matched by their time: a marker the user moved
+  while you changed it counts as removed and added, so their moved marker stays
+  and your change to it is lost; if you both moved it, both new markers stay.
+  While two markers share a time, the whole list counts as one value, so where
+  you both changed it the user's list is kept.
+- **While they drag, or keep typing**, your change waits until their hands are
+  free; a pause of about 0.7 s in their typing counts, and the cursor stays in
+  the field they were typing in.
+- **What of yours reaches the open timeline** (its clips, markers, compositions)
+  **is one undo step of its own** there: Ctrl+Z takes it back first, then their
+  own edits. Changes that land in the same sync share that step: several patches
+  sent while the user drags, or while they keep typing, land together when they
+  let go or pause, and one Ctrl+Z takes them all back. A typing pause of about
+  0.7 s lets a sync through while the field still has the cursor, so a patch
+  that arrives after they start typing again is a step of its own. Where the merge kept the user's value on one clip and yours landed on
+  another, the step holds what landed. There is no step while a composition is
+  open, when your change opened another sequence, or when it went to a sequence
+  that isn't open (`inSequence`); none for project settings (canvas, name,
+  background, the mix), which undo doesn't cover; and none when the open
+  timeline comes out of the merge unchanged (then Ctrl+Z goes straight to their
+  own edits).
+- **On your side**, `fablecut_patch_project` applies its ops to the latest
+  document, so the user's other changes stay. A property your patch sets
+  replaces what is there, including a value the user saved after you looked:
+  pass `baseRevision` when that matters, and the patch is refused as a CONFLICT
+  if the project moved past it. `fablecut_set_project` refuses a full rewrite
+  when the project changed since your last read through the tools in this
+  session (`fablecut_get_project`, or a patch); it can't know about a file you
+  read yourself, or an older copy kept from before a later patch, so read with
+  `fablecut_get_project` right before a rewrite. REST `PUT` refuses a document
+  whose `revision` isn't newer than the file's. On a CONFLICT re-read and retry;
+  pass `force` only when the user asks.
 
 ## The asset library (`./library/`) — default media
 
@@ -244,7 +285,7 @@ SVG, Shapes, Templates); a group remembers the tab last open in it.
 
 | Folder      | Editor tab   | Purpose |
 | ----------- | ------------ | ------- |
-| `library/sfx/`      | **SFX** | whooshes, impacts, risers, UI clicks (the tab also searches sound effects online — see "Music") |
+| `library/sfx/`      | **SFX** | 30 sound effects in `starter/` that ship with FableCut, plus the user's own (the tab also searches sound effects online — see "Music") |
 | `library/elements/` | **Elements** | overlay art: alpha PNGs, light leaks, textures, stickers |
 | `library/svg/`      | **SVG**      | animated vector graphics **you author** (convention below) |
 | `library/fonts/`    | font editor  | `.ttf/.otf/.woff/.woff2`, auto-registered, family name = file name; a variable font draws every `weight` |
@@ -254,8 +295,26 @@ SVG, Shapes, Templates); a group remembers the tab last open in it.
 
 - List via `GET /api/library?dir=sfx|elements|svg|fonts|presets|templates|workflows` (recursive; subfolders OK).
 - To use one in the timeline, add a media entry whose `src` is its library path,
-  e.g. `{ "id":"m_x", "name":"whoosh.mp3", "kind":"audio", "src":"/library/sfx/whoosh.mp3" }`
+  e.g. `{ "id":"m_x", "name":"whoosh-short.mp3", "kind":"audio", "src":"/library/sfx/starter/whoosh-short.mp3" }`
   — then reference it from clips like any other media.
+
+**Sound effects that ship** (`library/sfx/starter/`, all mp3, peaking at about −1 dBFS (−1.4 … −0.95), free to use
+in any video with no credit — made from scratch by `scripts/make-sfx.js`):
+
+| file | length | use |
+|---|---|---|
+| `whoosh-short` · `whoosh-long` · `whoosh-low` · `whoosh-high` · `whoosh-double` | 0.45 · 1.2 · 0.8 · 0.5 · 0.57 s | a cut, a slide, text flying in; loudest in the middle, so start it about half its length before the cut |
+| `swoosh-fast` · `swoosh-airy` · `swipe` | 0.25 · 0.6 · 0.22 s | quick, light passes: UI moves, fast transitions |
+| `impact-boom` · `impact-hit` · `impact-punch` · `impact-thud` | 2 · 1.25 · 0.35 · 0.5 s | hits; they start at once, so put the start on the hit |
+| `riser-short` · `riser-long` · `riser-tension` | 1.6 · 3.5 · 2.5 s | build-ups; end it on the drop or reveal |
+| `downlifter` · `downlifter-boom` | 2 · 2.5 s | the fall after a drop; the boom lands 1.1 s in |
+| `pop-low` · `pop-mid` · `pop-high` | 0.16 s | stickers, captions, words popping in |
+| `click-soft` · `click-tick` · `click-button` | 0.07 · 0.05 · 0.14 s | UI clicks and taps (a cursor click in a screen recording) |
+| `ding` · `chime-two-tone` | 1.4 · 1.56 s | a bell; a two-note notification |
+| `camera-shutter` · `typewriter` · `glitch-short` · `glitch-stutter` · `heartbeat` | 0.12 · 0.69 · 0.4 · 0.7 · 1.32 s | a photo, typing on, a glitch cut, tension |
+
+Set each one's level with `volume` or `gain`: they are mastered loud, and under speech
+about −12 dB (`gain:-12`) usually sits right.
 - Dropping files into these folders live-refreshes the open UI.
 
 ## Authoring animated SVGs (the `svg` clip kind)
@@ -295,6 +354,24 @@ Skeleton:
 
 Examples in `library/svg/`: `sparkles.svg` (loop), `lower-third.svg`,
 `confetti-burst.svg`, `underline-swoosh.svg` (draw-on via stroke-dashoffset).
+
+**What ships.** `library/svg/` has 60 animated stickers: arrows and callouts
+(`curved-arrow`, `double-arrow`, `cursor-click`, `circle-around`, `scribble-circle`,
+`highlighter-swipe` — put it under a title —, `box-outline`, `number-marker`),
+badges (`sale-badge`, `top10-badge`, `4k-badge`, `best-badge`, `limited-badge`,
+`free-badge`), reactions (`react-laugh`, `react-wow`, `react-fire`, `react-100`,
+`react-thumbs-up`, `react-party`), social prompts without any platform's logo
+(`button-like`, `button-comment`, `button-share`, `button-follow`, `button-link`),
+accents (`twinkle-stars`, `underline-wave`, `brush-stroke`, `star-burst`,
+`doodle-stars`, `motion-lines`) and info (`timer-ring`, `quote-marks`, `checklist`,
+`route-line`), plus the earlier ones. `library/elements/` has full-canvas frames
+(`frame-polaroid`, `frame-film-strip`, `frame-rounded`, `frame-torn-paper`,
+`frame-phone`, `frame-laptop`, `frame-viewfinder`, `frame-vhs`, `frame-comic`,
+`frame-gradient`, `frame-tape`, `frame-postcard`), which go on a track above the
+footage with `fit:"stretch"`, and overlays (`overlay-dust`, `light-leak-pink`,
+`light-leak-gold`, `bokeh-warm`, `lens-flare` with `blend:"screen"`; `paper-texture`,
+`halftone` with `blend:"multiply"` at a lower `opacity`). The text on a sticker
+(`number-marker`'s digit, a badge's word) is plain SVG text: edit the file to change it.
 
 ## project.json schema
 
@@ -425,7 +502,7 @@ Examples in `library/svg/`: `sparkles.svg` (loop), `lower-third.svg`,
 **Filter / color** (video/image/svg):
 | prop | default | notes |
 |---|---|---|
-| `filterPreset` | "none" | one of: cinematic · teal-orange · noir · vintage · faded · warm · cold · pop · dreamy · retro · bw-soft · cyberpunk · sunset · midnight. Combines non-destructively with the sliders below. |
+| `filterPreset` | "none" | one of: cinematic · teal-orange · noir · vintage · faded · warm · cold · pop · dreamy · retro · bw-soft · cyberpunk · sunset · midnight · fresh · soft-skin · bright-day · clean · tasty · golden · crisp · vivid-sky · lush-green · desert · ocean · 70s · 80s · 90s-cam · polaroid · sepia-tone · moody · dusk · rainy · neon-night · pastel · matte · bw-high · bw-film · silver · cyanotype · faded-film. Combines non-destructively with the sliders below. |
 | `brightness` `contrast` `saturation` | 100 | % (100 = neutral) |
 | `hue` | 0 | degrees |
 | `temperature` | 0 | −100 (cool blue) … +100 (warm orange) |
@@ -522,6 +599,22 @@ dropdown + Shuffle), or reproduce it from an agent by writing the same props:
 | `sticker` | Fredoka 700 | white on a violet box, tilted −2°, lower third, `word-pop` |
 | `glitch` | Russo One | uppercase, red `glow`, `shake` |
 | `cinematic` | Cormorant Garamond 500 | uppercase, wide `letterSpacing`, `rise-mask` |
+| `stencil` | Saira Stencil One | uppercase, gold, `clip-reveal` |
+| `gradientPop` | Poppins 800 | pink→violet gradient, `word-pop` |
+| `chalk` | Cabin Sketch | chalk white, `letter-pop` |
+| `marker` | Permanent Marker | tilted −2°, lower-left, `word-slide` |
+| `newspaper` | Playfair Display 900 | dark text on a paper box, lower third, `clip-reveal` |
+| `tech` | Orbitron 700 | uppercase, cyan `glow`, wide `letterSpacing`, `typewriter` |
+| `softGlow` | Quicksand 600 | warm soft `glow`, `zoom-in` |
+| `slab` | Alfa Slab One | outlined, lower third, `rise-mask` |
+| `editorial` | DM Serif Display | italic, lower-left, `clip-reveal` |
+| `bubble` | Baloo 2 800 | white with a thick pink outline, `bounce` |
+| `retroGame` | Press Start 2P | small pixel type, yellow, outlined, `typewriter` |
+| `signature` | Allura | large script, lower-left, `clip-reveal` |
+| `rounded` | Nunito 900 | dark text on a yellow pill, lower third, `word-pop` |
+| `bigCaps` | Oswald 700 | very large, uppercase, `zoom-in` |
+| `sunsetGradient` | Archivo Black | uppercase, gold→red gradient, `word-slide` |
+| `lowerBar` | Lato 700 | white on a red box, lower-left, `rise-mask` |
 
 **Rule for agents: vary the font per title — never reuse one font across a whole
 edit.** Any Google Font name auto-loads; some display faces ship in
@@ -562,7 +655,14 @@ fontSize, letterSpacing, glow.
 
 **Transition types**: fade · slide-left/right/up/down · zoom · wipe (=wipe-left)
 · wipe-right/up/down · iris (circular) · spin · blur · whip (whip-pan) ·
-glitch (RGB split + jitter) · pop (overshoot scale — stickers/captions).
+glitch (RGB split + jitter) · pop (overshoot scale — stickers/captions) ·
+dip-black / dip-white (through black or white, not transparency) · flash ·
+cross-zoom (zoom through with blur) · zoom-spin · whip-up / whip-down · drop
+(falls out the bottom; in: drops in from the top) · flip-x / flip-y (turns
+edge-on like a card) · squeeze · rotate · shake. Shape transitions cut the
+picture to a shape that closes (out) or opens (in): wipe-diagonal ·
+wipe-diagonal-reverse · barn-door · barn-door-vertical · clock (a sweep from
+twelve o'clock) · blinds · blinds-vertical · heart · star · diamond.
 
 ### Audio mix
 
@@ -903,6 +1003,12 @@ any title.
 | `karaoke` | bold outlined text; each word lights up as it is said |
 | `highlight` | big uppercase outlined words, the one being said in a colour (`highlightColor`) — the short-video look; up to five words |
 | `pop` | one to three big words at a time, each popping in as it is said |
+| `boxed` | dark text on a white box, each word sliding in as it is said |
+| `neon` | uppercase with a cyan glow, words popping in |
+| `minimal` | small plain text, low on the frame, no animation |
+| `comic` | yellow comic lettering with a thick outline, up to five words |
+| `typed` | typewriter type on a dark bar, words sliding in |
+| `yellow` | bold yellow uppercase, the word being said in white |
 
 A new caption starts at a pause of 0.6 s or more, after a sentence, after a comma
 once it has three words, or when it would run too long (lines, words or seconds).
@@ -1098,6 +1204,19 @@ A sky: `qualifier:{hue:[210, 50, 25], luma:[0.45, 1, 0.1]}` with `hueSat:[[210, 
 A vignette or a relight: a feathered ellipse `mask` with `invert:true` and
 `exposure:-0.5`, or without `invert` and `exposure:+0.3` on a face; give it
 `keys` to follow a move.
+
+**Looks.** A look is a ready-made primary grade: warm-film · cool-film ·
+bleach-bypass · cross-process · day-for-night · teal-orange · matte · golden-hour ·
+moody-green · pastel · high-key · low-key · print-70s · camcorder-90s · sepia ·
+selenium-bw · bw-contrast · bw-soft · cinematic-cool · blockbuster · drama · summer ·
+winter · night-city. Applying one replaces the clip's primary grade (its layers stay),
+at a strength from 0 to 100 %: every key is scaled from neutral, so 50 % is half the
+look. After that it is an ordinary grade: the wheels, sliders and curves show it and
+edit it. In the editor: the **Look…** menu under **Copy / Paste** on the Color tab,
+with the strength slider beside it (one undo step per change). Agents:
+`{op:"setGrade", id, look:"teal-orange", strength?:0.6}`; with `grade` as well, the
+grade merges on top of the look (`{look:"warm-film", grade:{exposure:0.2}}`).
+An unknown look refuses the patch.
 
 Workflow for matching shots: grade the hero shot, measure it, then grade every
 other shot of the scene until its median and cast land near the hero's. In the
@@ -1617,10 +1736,10 @@ stay, so an In, an Out and a loop on another channel live side by side.
 
 | group | presets |
 |---|---|
-| In | `fade-in` · `pop-in` · `slide-up-in` · `slide-down-in` · `slide-left-in` (from the right) · `slide-right-in` (from the left) · `drop-in` · `zoom-in` · `spin-in` · `whip-in` (with motion blur) · `rise-blur` · `draw-on` (shape layers) |
-| Out | `fade-out` · `pop-out` · `slide-up-out` · `slide-down-out` · `slide-left-out` · `slide-right-out` · `zoom-out` · `spin-out` · `whip-out` · `sink-blur` · `draw-off` |
-| At (emphasis) | `pulse` · `shake` · `wobble` · `bounce` · `flash` |
-| Loop | `float` · `breathe` · `sway` · `spin` · `wiggle` |
+| In | `fade-in` · `pop-in` · `slide-up-in` · `slide-down-in` · `slide-left-in` (from the right) · `slide-right-in` (from the left) · `drop-in` · `zoom-in` · `spin-in` · `whip-in` (with motion blur) · `rise-blur` · `draw-on` (shape layers) · `swing-in` · `elastic-in` · `focus-in` · `glitch-in` · `roll-in` · `track-in` (titles: the letters close in) |
+| Out | `fade-out` · `pop-out` · `slide-up-out` · `slide-down-out` · `slide-left-out` · `slide-right-out` · `zoom-out` · `spin-out` · `whip-out` · `sink-blur` · `draw-off` · `swing-out` · `elastic-out` · `focus-out` · `glitch-out` · `roll-out` · `track-out` |
+| At (emphasis) | `pulse` · `shake` · `wobble` · `bounce` · `flash` · `heartbeat` · `jello` · `rubber-band` · `tada` · `nod` |
+| Loop | `float` · `breathe` · `sway` · `spin` · `wiggle` · `pendulum` · `drift` · `glow-pulse` (titles) |
 
 Every In / Out / At preset is 0.35–1 s long; `length` stretches it (a clip
 shorter than the preset squeezes it in). A saved preset is a JSON file in
@@ -1655,12 +1774,45 @@ what makes it a template:
 | `lower-third-bar` | Lower third — Bar | 1920×1080 | 5 s | `name` `title` `accent` `panel` |
 | `lower-third-underline` | Lower third — Underline | 1920×1080 | 5 s | `name` `title` `accent` |
 | `lower-third-boxes` | Lower third — Boxes | 1920×1080 | 5 s | `name` `title` `accent` `box` |
+| `lower-third-line` | Lower third — Minimal line | 1920×1080 | 5 s | `name` `title` `accent` |
+| `lower-third-gradient` | Lower third — Gradient tag | 1920×1080 | 5 s | `name` `title` `from` `to` `panel` |
+| `lower-third-split` | Lower third — Split box | 1920×1080 | 5 s | `name` `title` `accent` `box` |
+| `lower-third-pill` | Lower third — Rounded pill | 1920×1080 | 5 s | `name` `title` `accent` `pill` |
+| `lower-third-news` | Lower third — News, two lines | 1920×1080 | 6 s | `label` `headline` `subline` `accent` `bar` |
+| `title-intro` | Title — Big intro | 1920×1080 | 4 s | `kicker` `title` `accent` |
+| `title-chapter` | Title — Chapter card | 1920×1080 | 4 s | `number` `label` `title` `accent` `background` |
+| `title-countdown` | Title — 3, 2, 1 | 1920×1080 | 3 s | `accent` `numbers` `background` |
+| `title-location` | Title — Location card | 1920×1080 | 5 s | `place` `detail` `accent` |
+| `title-date` | Title — Date stamp | 1920×1080 | 5 s | `date` `time` `color` |
 | `logo-ring` | Logo — Ring reveal | 1920×1080 | 4 s | `logo` `brand` `accent` |
 | `logo-slam` | Logo — Slam | 1920×1080 | 3.5 s | `logo` `accent` |
 | `logo-lines` | Logo — Lines | 1920×1080 | 4 s | `logo` `tagline` `lines` |
+| `logo-glitch` | Logo — Glitch | 1920×1080 | 3.5 s | `logo` `brand` `color` |
+| `logo-sweep` | Logo — Light sweep | 1920×1080 | 4 s | `logo` `brand` `shine` |
 | `social-story` | Story — Headline (9:16) | 1080×1920 | 6 s | `headline` `subline` `button` `accent` `background` |
 | `social-quote` | Post — Quote (1:1) | 1080×1080 | 6 s | `quote` `author` `accent` `background` |
 | `social-end-card` | End card — Follow (16:9) | 1920×1080 | 6 s | `heading` `button` `accent` `background` |
+| `social-question` | Post — Question (1:1) | 1080×1080 | 6 s | `label` `question` `footer` `accent` `card` `background` |
+| `social-carousel` | Post — Carousel cover (4:5) | 1080×1350 | 6 s | `number` `headline` `swipe` `accent` `background` |
+| `social-end-two` | End screen — Two videos (16:9) | 1920×1080 | 10 s | `heading` `left` `right` `accent` `background` |
+| `social-link-bio` | Story — Link in bio (9:16) | 1080×1920 | 6 s | `title` `handle` `sub` `background` |
+| `social-price` | Post — Price tag (1:1) | 1080×1080 | 6 s | `product` `label` `price` `old` `accent` `background` |
+| `callout-arrow` | Callout — Arrow and label | 1920×1080 | 4 s | `label` `accent` `arrow` |
+| `callout-circle` | Callout — Circle highlight | 1920×1080 | 4 s | `label` `accent` |
+| `callout-steps` | Callout — Numbered steps | 1920×1080 | 6 s | `steps` `accent` `panel` |
+| `callout-before-after` | Callout — Before / after | 1920×1080 | 5 s | `before` `after` `accent` `divider` |
+
+Lower thirds, titles and callouts are transparent, to lay over footage, except
+`title-chapter` and `title-countdown`, which fill the frame with their own
+background (set `background` or place them between shots); the
+callouts are drawn round the centre of the frame, so move their clip (`x`, `y`)
+onto the thing they point at (`callout-arrow`'s arrowhead sits 250 px right of and
+64 px above its centre on a 1920×1080 canvas, so offset the clip by that). `callout-steps` lines its circles up with the first
+three lines of `steps`. `social-end-two` leaves two 16:9 frames, 720×405 at
+x ±400, y 40 of its 1920×1080: on a 1920×1080 canvas, put the next videos on
+them (a 1920×1080 clip at `scale: 0.375`), or a platform's end-screen elements.
+`callout-before-after` goes over two shots: the before on V1, the after on V2
+with a `rect` mask on its right half, and the template on V3.
 
 Field types: `text` (a string), `color` (`#rgb`, `#rrggbb` or `#rrggbbaa`) and
 `media` (a media id of a picture: image, svg or video; the clip's kind follows
@@ -1680,7 +1832,7 @@ preset or template whose name a built-in already has is saved as
 "<name> (saved)".
 
 In the editor: the bin's **Templates** tab lists them by group (Lower thirds,
-Logo animations, Social, then Saved); drag one onto the timeline or click ＋.
+Titles, Logo animations, Social, Callouts, then Saved); drag one onto the timeline or click ＋.
 The Inspector's **Template** section on its clip edits the fields, its
 **Length**, and offers **Use W×H canvas** when the template was made for
 another shape. Right-click a comp in the Project tab → **Save as template**
@@ -1712,6 +1864,9 @@ Recipes: **name every speaker** — `addTemplate lower-third-bar` once per
 speaker with `fields:{name, title}`; **branded intro** — `addTemplate logo-ring`
 with `fields:{logo:"<your logo's media id>", brand, accent}` at 0;
 **vertical teaser** — set the canvas to 1080×1920, `addTemplate social-story`;
+**point at something** — `addTemplate callout-arrow` with `fields:{label}`, then
+`updateClip` its comp clip's `props:{x, y}` so the arrowhead sits on the subject
+(the arrowhead is at +250, −64 from the clip's centre, so subtract that from the subject's position);
 **house style** — build a comp the way you like it, `saveTemplate`, then place
 it in every project; **titles that arrive and leave the same way** —
 `applyPreset` an In and an Out on every title in one patch.
@@ -2206,7 +2361,7 @@ For each one, in order:
    when it is free (else left out, and the reply says so; `title:false`
    leaves every title out);
 4. captions timed to the words, as `fablecut_captions {style}` does (`captions`:
-   `pop` by default, `highlight`, `karaoke`, `subtitle`, or `false`); the
+   `pop` by default, any other caption style such as `highlight` or `boxed`, or `false`); the
    speech is transcribed the first time, once per file;
 5. with `export:"tiktok"` (or any delivery preset), rendered to `exports/`,
    named after the clip (`Tip 1` → `tip-1.mp4`).
@@ -2671,7 +2826,7 @@ Remember the source window is `duration × speed`.
 
 **Impact hit**: adjustment layer, 0.25–0.4 s at the hit:
 `{kind:"adjust", track:"V3", props:{shake:20, rgbSplit:8}}` + `impact-hit.mp3`
-from `library/sfx` on A2.
+from `library/sfx/starter/` on A2, starting on the hit.
 
 **VHS / glitch look**: `props: {rgbSplit:4, grain:35, saturation:120}` +
 `library/elements/vhs-scanlines.svg` on V3 with `blend:"soft-light", fit:"stretch"`.
@@ -2724,7 +2879,8 @@ register `{kind:"svg", src:"/library/svg/foo.svg"}`, clip on V2/V3. Scale/move/
 rotate with normal props & keyframes; the SVG's own CSS animation plays on top,
 frame-accurately.
 
-**Whoosh on a cut**: 0.4 s sfx clip from `library/sfx` on A2 aligned to the cut.
+**Whoosh on a cut**: `whoosh-short.mp3` (0.45 s) from `library/sfx/starter/` on A2, starting
+0.22 s before the cut so it peaks on it.
 
 **Ken Burns** (slow push on a photo):
 `keyframes: { scale:[{t:0,v:1},{t:D,v:1.2,ease:"linear"}], x:[{t:0,v:0},{t:D,v:-40,ease:"linear"}] }`.

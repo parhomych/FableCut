@@ -51,6 +51,7 @@
         "MCP server for Claude Code, Claude Desktop and other MCP clients",
         "REST API for media, analysis, live reload and export",
         "Live reload of the open editor over server-sent events",
+        "Editing alongside an agent: an unsaved edit and the agent's change are merged property by property, yours wins where both changed the same thing, and the agent's change to the timeline is one undo step of its own",
         "Multi-track video and audio with per-clip volume, pan and keyframes",
         "Audio mixer with submix buses, effect chains, loudness normalization, auto-duck, noise reduction and silence removal",
         "Beat detection on music clips (tempo, a steady beat grid, the drop): mark the beats, snap cuts to them, or re-cut a track so each shot lasts N beats",
@@ -58,8 +59,11 @@
         "Clips: a long video into short vertical clips in one call, each framed on the speaker with a hook title and captions",
         "Reframe for 9:16, 1:1 or 4:5: a copy of the edit whose shots follow the subject with a virtual camera",
         "Transcripts in the browser (Whisper) with text-based editing: find a phrase and cut it, or select words and delete them",
-        "Title styles: 20 one-tap looks (outlined, boxed, headline, comic, typewriter, script, retro, sticker, glitch, cinematic and more) and about 60 Google Fonts in the picker",
+        "Title styles: 36 one-tap looks (outlined, boxed, headline, comic, typewriter, script, retro, sticker, glitch, cinematic, stencil, tech, newspaper, signature and more) and about 60 Google Fonts in the picker",
+        "Looks: 24 ready-made colour grades (film, bleach bypass, day for night, teal and orange, sepia, black and white and more) with a strength slider, and 41 filter presets",
         "Captions from the transcript, timed word by word (subtitle, karaoke, word highlight, word pop), with SRT and WebVTT export and import",
+        "Transitions: 40, from fades, slides and wipes to dips through black or white, cross-zoom, flips, blinds, a clock sweep and heart, star and diamond irises, identical in preview and export",
+        "Graphics library: 60 animated SVG stickers (arrows, badges, reactions, social prompts, accents) and 24 frames and overlays (polaroid, film strip, phone, viewfinder, VHS, light leaks, bokeh, lens flare, textures)",
         "Color grading on the GPU: lift / gamma / gain / offset wheels, exposure, white balance picker, tone bands, log-style contrast, luma / RGB and hue curves, secondaries with HSL qualifiers and keyframable masks, with waveform, RGB parade, vectorscope and histogram scopes",
         "Masks on video, image, SVG, text and adjustment clips: rectangle, ellipse, bezier pen and free-hand shapes with feather, expansion, invert and add / subtract / intersect modes, all keyframable",
         "Motion tracking of points and regions (with scale and rotation): masks follow them and titles, stickers or clips pin to them as editable keyframes",
@@ -71,10 +75,11 @@
         "Projects dashboard: open, create from canvas presets or saved project templates, duplicate, rename, notes, tags, archive, delete and import projects",
         "Versions: non-destructive project history with automatic and agent versions, compare, restore, final cut, backups and crash recovery",
         "Music search: openly licensed music and sound effects from Openverse, each labelled with its licence, imported with its credit kept for the export",
+        "30 built-in sound effects (whooshes, impacts, risers, pops, clicks, shutter, typewriter, glitches), made for FableCut and free to use",
         "Workflows: saved routines of steps and the tool calls that did them, which an agent follows again on the next project",
         "Sequences: several timelines in one project, each with its own canvas, frame rate, mix and delivery, sharing the media and compositions",
         "Proxy workflow: frame-accurate H.264 proxies of 4K / HEVC / ProRes footage made in the background; edit on proxies, export from the originals",
-        "Animation presets and templates: entrances, exits and loops for any clip; lower thirds, logo animations and social layouts with editable fields",
+        "Animation presets and templates: entrances, exits and loops for any clip; 30 templates (lower thirds, titles, a countdown, logo animations, callouts and social layouts) with editable fields",
         "Frame inspection for agents: single-frame JPEGs, N-up contact sheets and text-only measurements of any source clip or the composed timeline",
         "Delivery presets: YouTube, Shorts, Reels, TikTok, X, LinkedIn, Broadcast (ProRes), Web, Archive (FFV1) and Custom, with resolution, reframing, frame rate, codec, hardware encoder, CRF / VBR / CBR, keyframe interval, pixel format, color, audio, file-name templates and metadata",
         "Batch export: one project to many files (master, YouTube, reel, square, preview) from one render per frame rate and range, with an export queue",
@@ -111,7 +116,7 @@
 </script>
 <script>document.documentElement.classList.add("js");try{var t=localStorage.getItem("fc-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
 <link rel="preload" href="./fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="./styles.css?v=50">
+<link rel="stylesheet" href="./styles.css?v=53">
 </head>
 <body>
 
@@ -122,6 +127,7 @@
   <symbol id="i-copy" viewBox="0 0 256 256"><path fill="currentColor" d="M216,32H88a8,8,0,0,0-8,8V80H40a8,8,0,0,0-8,8V216a8,8,0,0,0,8,8H168a8,8,0,0,0,8-8V176h40a8,8,0,0,0,8-8V40A8,8,0,0,0,216,32ZM160,208H48V96H160Zm48-48H176V88a8,8,0,0,0-8-8H96V48H208Z"/></symbol>
   <symbol id="i-check" viewBox="0 0 256 256"><path fill="currentColor" d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></symbol>
   <symbol id="i-play" viewBox="0 0 256 256"><path fill="currentColor" d="M240,128a15.74,15.74,0,0,1-7.6,13.51L88.32,229.65a16,16,0,0,1-16.2.3A15.86,15.86,0,0,1,64,216.13V39.87a15.86,15.86,0,0,1,8.12-13.82,16,16,0,0,1,16.2.3L232.4,114.49A15.74,15.74,0,0,1,240,128Z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 256 256"><path fill="currentColor" d="M216,48V208a16,16,0,0,1-16,16H160a16,16,0,0,1-16-16V48a16,16,0,0,1,16-16h40A16,16,0,0,1,216,48ZM96,32H56A16,16,0,0,0,40,48V208a16,16,0,0,0,16,16H96a16,16,0,0,0,16-16V48A16,16,0,0,0,96,32Z"/></symbol>
   <symbol id="i-star" viewBox="0 0 256 256"><path fill="currentColor" d="M234.29,114.85l-45,38.83L203,211.75a16.4,16.4,0,0,1-24.5,17.82L128,198.49,77.47,229.57A16.4,16.4,0,0,1,53,211.75l13.76-58.07-45-38.83A16.46,16.46,0,0,1,31.08,86l59-4.76,22.76-55.08a16.36,16.36,0,0,1,30.27,0l22.75,55.08,59,4.76a16.46,16.46,0,0,1,9.37,28.86Z"/></symbol>
   <symbol id="i-gh" viewBox="0 0 256 256"><path fill="currentColor" d="M208.31,75.68A59.78,59.78,0,0,0,202.93,28,8,8,0,0,0,196,24a59.75,59.75,0,0,0-48,24H124A59.75,59.75,0,0,0,76,24a8,8,0,0,0-6.93,4,59.78,59.78,0,0,0-5.38,47.68A58.14,58.14,0,0,0,56,104v8a56.06,56.06,0,0,0,48.44,55.47A39.8,39.8,0,0,0,96,192v8H72a24,24,0,0,1-24-24A40,40,0,0,0,8,136a8,8,0,0,0,0,16,24,24,0,0,1,24,24,40,40,0,0,0,40,40H96v16a8,8,0,0,0,16,0V192a24,24,0,0,1,48,0v40a8,8,0,0,0,16,0V192a39.8,39.8,0,0,0-8.44-24.53A56.06,56.06,0,0,0,216,112v-8A58.14,58.14,0,0,0,208.31,75.68ZM200,112a40,40,0,0,1-40,40H112a40,40,0,0,1-40-40v-8a41.74,41.74,0,0,1,6.9-22.48A8,8,0,0,0,80,73.83a43.81,43.81,0,0,1,.79-33.58,43.88,43.88,0,0,1,32.32,20.06A8,8,0,0,0,119.82,64h32.35a8,8,0,0,0,6.74-3.69,43.87,43.87,0,0,1,32.32-20.06A43.81,43.81,0,0,1,192,73.83a8.09,8.09,0,0,0,1,7.65A41.72,41.72,0,0,1,200,104Z"/></symbol>
   <symbol id="i-discord" viewBox="0 0 256 256"><path fill="currentColor" d="M104,140a12,12,0,1,1-12-12A12,12,0,0,1,104,140Zm60-12a12,12,0,1,0,12,12A12,12,0,0,0,164,128Zm74.45,64.9-67,29.71a16.17,16.17,0,0,1-21.71-9.1l-8.11-22q-6.72.45-13.63.46t-13.63-.46l-8.11,22a16.18,16.18,0,0,1-21.71,9.1l-67-29.71a15.93,15.93,0,0,1-9.06-18.51L38,58A16.07,16.07,0,0,1,51,46.14l36.06-5.93a16.22,16.22,0,0,1,18.26,11.88l3.26,12.84Q118.11,64,128,64t19.4.93l3.26-12.84a16.21,16.21,0,0,1,18.26-11.88L205,46.14A16.07,16.07,0,0,1,218,58l29.53,116.38A15.93,15.93,0,0,1,238.45,192.9ZM232,178.28,202.47,62s0,0-.08,0L166.33,56a.17.17,0,0,0-.17,0l-2.83,11.14c5,.94,10,2.06,14.83,3.42A8,8,0,0,1,176,86.31a8.09,8.09,0,0,1-2.16-.3A172.25,172.25,0,0,0,128,80a172.25,172.25,0,0,0-45.84,6,8,8,0,1,1-4.32-15.4c4.82-1.36,9.78-2.48,14.82-3.42L89.83,56s0,0-.12,0h0L53.61,61.93a.17.17,0,0,0-.09,0L24,178.33,91,208a.23.23,0,0,0,.22,0L98,189.72a173.2,173.2,0,0,1-20.14-4.32A8,8,0,0,1,82.16,170,171.85,171.85,0,0,0,128,176a171.85,171.85,0,0,0,45.84-6,8,8,0,0,1,4.32,15.41A173.2,173.2,0,0,1,158,189.72L164.75,208a.22.22,0,0,0,.21,0Z"/></symbol>
@@ -167,9 +173,9 @@
 <section class="hero">
   <div class="beam" aria-hidden="true"></div>
   <div class="wrap">
-    <a class="pill" href="https://studio.fablecut.space">
+    <a class="pill" href="#phone">
       <span class="pill-tag">New</span>
-      <span class="pill-txt">FableCut Studio: the whole editor in your browser</span>
+      <span class="pill-txt">FableCut Studio now works on phones and tablets</span>
       <svg class="i" aria-hidden="true"><use href="#i-arrow"/></svg>
     </a>
     <h1 class="hero-title"><span class="wipe">The browser video editor <span class="br-lg"></span>agents can drive.</span><span class="ph" aria-hidden="true"></span></h1>
@@ -322,6 +328,30 @@
         <li><b>Connect your agent</b><span>Paste the link into Claude Code, claude.ai or ChatGPT.</span></li>
         <li><b>Export</b><span>An <code class="ic">.mp4</code> lands in <code class="ic">exports/</code>.</span></li>
       </ol>
+    </div>
+  </div>
+</section>
+
+<section class="section lit" id="phone" aria-labelledby="phoneTitle">
+  <div class="wrap split">
+    <div class="head reveal">
+      <h2 id="phoneTitle">On your phone, too.</h2>
+      <p>Studio picks a layout for the screen you're on: phone, tablet or desktop, with the same tools on each. Add clips, cut them by touch and export, all in the browser.</p>
+      <ul class="phone-pts">
+        <li><b>Made for touch</b><span>Drag to scrub, pinch to zoom the timeline, hold a clip to move it.</span></li>
+        <li><b>Every panel as a sheet</b><span>Edit, Color with scopes, Mixer and Captions, one tap away.</span></li>
+        <li><b>Your project stays on the phone</b><span>In the browser's own storage. Download it as a <code class="ic">.zip</code> to finish it on a computer.</span></li>
+      </ul>
+      <div class="studio-acts">
+        <a class="btn btn-primary" href="https://studio.fablecut.space">Open Studio on your phone</a>
+        <a class="more" href="https://youtube.com/shorts/LharamKw1Lw" target="_blank" rel="noopener">Watch it (38 s) <svg class="i" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </div>
+    </div>
+    <div class="phone-shot reveal">
+      <div class="phone-dev">
+        <video muted loop playsinline preload="metadata" poster="./showcase/phone-poster.jpg" src="./showcase/phone-loop.mp4" aria-label="FableCut Studio on a phone: pinching and scrubbing the timeline, splitting a clip, typing a title, warming the picture on the color wheels, and the finished export."></video>
+      </div>
+      <button class="phone-pp" type="button" aria-label="Pause the recording" data-phone-pp hidden><svg class="i i-on" aria-hidden="true"><use href="#i-pause"/></svg><svg class="i i-off" aria-hidden="true"><use href="#i-play"/></svg></button>
     </div>
   </div>
 </section>
@@ -659,6 +689,6 @@
   </div>
 </dialog>
 
-<script src="./main.js?v=31"></script>
+<script src="./main.js?v=34"></script>
 </body>
 </html>

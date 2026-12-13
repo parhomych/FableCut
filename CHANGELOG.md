@@ -18,6 +18,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cancelling during export preparation or between frame-rate delivery groups
   prevents the next render from starting and resetting the cancellation flag.
 
+## [1.24.0] - 2026-12-12
+
+### Added
+- **21 new motion templates (30 in all)**, in the **Templates** tab with fields to fill
+  in: five lower thirds (minimal line, gradient tag, split box, rounded pill, two-line
+  news), five titles (big intro, chapter card, a 3-2-1 countdown, location card, date
+  stamp), two logo animations (glitch, light sweep), five social layouts (question card,
+  4:5 carousel cover, end screen with two video frames, link in bio, price tag) and four
+  callouts (arrow and label, circle highlight, numbered steps, before / after).
+- **Looks.** 24 ready-made colour grades in the Color tab's **Look…** menu (warm and cool
+  film, bleach bypass, cross process, day for night, teal & orange, matte, golden hour,
+  sepia, black and white and more), with a strength slider. A look replaces the primary
+  grade and keeps your layers; afterwards it is an ordinary grade you can fine-tune.
+  Agents: `setGrade {look, strength}`.
+- **More to choose from:** 27 new filter presets (41 in all), 16 new title styles (36),
+  6 new caption styles (boxed, neon, minimal, comic, typed, bold yellow) and 20 new
+  animation presets (swing, elastic, focus, glitch, roll, letter tracking, heartbeat,
+  jello, rubber band, ta-da, nod, pendulum, drift, glow pulse).
+- **23 new transitions (40 in all):** dip to black or white, flash, cross-zoom, zoom-spin,
+  whip up and down, drop, flip (horizontal and vertical), squeeze, rotate, shake, and shape
+  transitions: diagonal wipes, barn doors, clock, blinds, and heart, star and diamond irises.
+  They run in the same compositor as the rest, so exports match the preview.
+- **30 sound effects ship with FableCut** (`library/sfx/starter/`, in the **SFX** tab):
+  whooshes, swooshes, impacts, risers, downlifters, pops, clicks, a ding and a chime, a
+  camera shutter, a typewriter, glitches, a swipe and a heartbeat. Made from scratch for
+  FableCut, free to use in any video with no credit needed. Your own sounds still go in
+  `library/sfx/`.
+- **35 new animated stickers (60 in all):** arrows and callouts, badges (sale, top 10, 4K,
+  best, limited, free), reactions, like / comment / share / follow / link prompts (no
+  platform logos), accents, a timer ring, quote marks, a checklist and a route line.
+- **19 new frames and overlays:** polaroid, film strip, rounded, torn paper, phone, laptop,
+  viewfinder, VHS, comic, gradient, tape and postcard frames; dust, two light leaks, bokeh,
+  lens flare, paper texture and halftone overlays.
+
+## [1.23.3] - 2026-12-10
+
+### Fixed
+- **A cut that ends just short of a clip's end no longer leaves the picture behind.**
+  When silence removal, a transcript cut, Lift or Extract ended within 0.05 s of
+  a clip's end, the sound was removed but that stretch of picture stayed, playing
+  silent. It now goes from every track, and a cut that starts or ends a hair
+  inside a clip no longer leaves a clip too short to see.
+
+## [1.23.2] - 2026-12-08
+
+### Fixed
+- **An agent's change no longer waits after a click on a fade handle.** One that
+  arrived while you held an audio clip's fade handle waited for your next edit if
+  you let go without moving it. It now lands as you let go.
+- **A marker's name and colour keep saving when an agent's change arrives.** Typing
+  in a marker's name while a change from outside landed went on editing a copy that
+  was no longer in the project, so the rest of the name was lost. The marker editor
+  now follows the marker.
+- **A change from outside isn't dropped when reading it fails.** If the editor
+  couldn't read the project at that moment (the server busy or restarting), the
+  change waited for the next one. It is now read again two seconds later.
+- **Phone: the Inspector chip you tap lights up.** Tapping the chip of a section near
+  the end of the list (Title & caption on a title) scrolled there but lit the chip of the
+  section above it. The tapped chip now stays lit while its section is on screen.
+- **Preview audio crackled on heavy footage.** When the computer couldn't draw a frame
+  in time, the playhead fell behind the music and the editor kept pulling the music
+  back to it, about once a second, while the export was clean. The playhead now keeps
+  time however slow the drawing is, so the sound plays through. A short sound effect
+  that falls between two slow frames still plays, a moment late, instead of being skipped.
+
 ## [1.23.1] - 2026-12-04
 
 ### Fixed
@@ -1195,7 +1260,10 @@ the report in [#1](https://github.com/ronak-create/FableCut/issues/1) — thanks
 - Three control surfaces for AI agents: **MCP server**, direct `project.json`
   editing, and a **REST API** with live-reload over server-sent events.
 
-[Unreleased]: https://github.com/ronak-create/FableCut/compare/v1.23.1...HEAD
+[Unreleased]: https://github.com/ronak-create/FableCut/compare/v1.24.0...HEAD
+[1.24.0]: https://github.com/ronak-create/FableCut/compare/v1.23.3...v1.24.0
+[1.23.3]: https://github.com/ronak-create/FableCut/compare/v1.23.2...v1.23.3
+[1.23.2]: https://github.com/ronak-create/FableCut/compare/v1.23.1...v1.23.2
 [1.23.1]: https://github.com/ronak-create/FableCut/compare/v1.23.0...v1.23.1
 [1.23.0]: https://github.com/ronak-create/FableCut/compare/v1.22.1...v1.23.0
 [1.22.1]: https://github.com/ronak-create/FableCut/compare/v1.22.0...v1.22.1
