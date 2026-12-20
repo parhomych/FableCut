@@ -114,7 +114,7 @@ async function ensureUIServer() {
      With the flag set, report the missing server instead of starting one. */
   if (process.env.FABLECUT_NO_AUTOSTART === "1") return false;
   spawn(process.execPath, [path.join(ROOT, "server.js")],
-    { cwd: ROOT, detached: true, stdio: "ignore", windowsHide: true }).unref();
+    { cwd: ROOT, detached: true, stdio: "ignore", windowsHide: true, env: { ...process.env, PORT: String(PORT) } }).unref();
   for (let i = 0; i < 12; i++) {
     await sleep(300);
     if (await httpOk(API + "/api/project")) return true;

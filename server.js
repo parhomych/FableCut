@@ -56,7 +56,7 @@ const { createHistory } = require("./history");
 /* Static app files are served from the install dir; everything the user creates
    lives under DATA_DIR. The two are the same unless FABLECUT_DATA_DIR is set. */
 const ROOT = APP_DIR;
-const PORT = process.env.PORT || 7777;
+const PORT = process.env.PORT || process.env.FABLECUT_PORT || 7777;
 const HOST = process.env.HOST || "127.0.0.1";
 
 /* Requests must come from the local machine (or an explicitly allowed host).
