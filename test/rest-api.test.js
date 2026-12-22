@@ -381,6 +381,18 @@ test("requests from a foreign Host or Origin are refused (DNS-rebinding guard)",
   }
 });
 
+test("malformed request paths return 400 without taking down the server", async (t) => {
+  const dir = makeDataDir(t);
+  const { port } = await startServer(t, dir, NO_WATCH);
+  const host = { Host: `127.0.0.1:${port}` };
+
+  const malformed = await rawGet(port, "/%ZZ", host);
+  assert.equal(malformed.status, 400);
+
+  const healthy = await rawGet(port, "/api/project", host);
+  assert.equal(healthy.status, 200, "the server should remain available after rejecting a bad path");
+});
+
 test("traversal out of the served roots and dot-directories are refused", async (t) => {
   const dir = makeDataDir(t);
   const { port } = await startServer(t, dir, NO_WATCH);

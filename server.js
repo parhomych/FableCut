@@ -726,8 +726,14 @@ const server = http.createServer(async (req, res) => {
     sendJSON(res, 403, { error: "forbidden: request must come from this machine (bad Host or Origin header)" });
     return;
   }
-  const url = new URL(req.url, "http://localhost");
-  const p = decodeURIComponent(url.pathname);
+  let url, p;
+  try {
+    url = new URL(req.url, "http://localhost");
+    p = decodeURIComponent(url.pathname);
+  } catch {
+    sendJSON(res, 400, { error: "bad request: malformed URL path" });
+    return;
+  }
   // never serve dotfiles/dot-directories (.git, .gitignore, …)
   if (p.split(/[\\/]/).some((seg) => seg.startsWith("."))) { res.writeHead(403); res.end(); return; }
 
