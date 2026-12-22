@@ -289,6 +289,8 @@ function createHistory({ projects, autoMinutes = 10, keepAuto = 30 }) {
       });
       n++;
     }
+    const revision = good.reduce((max, e) => Math.max(max, Number(e.project.revision) || 0), Number(b.project.revision) || 0);
+    projects.writeDoc(out.id, { ...projects.readDoc(out.id), revision: revision + 1 });
     const res = open ? projects.open(out.id) : { id: out.id, project: projects.list({ archived: "all" }).projects.find((p) => p.id === out.id) };
     return { ...res, versions: n };
   }

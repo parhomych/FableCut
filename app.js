@@ -1709,7 +1709,10 @@ function inTime(p) {
 function putProject(headers, body) { return inTime(fetch("/api/project", { method: "PUT", headers, body })); }
 /* One save at a time: a second one sent before the first is answered carries a higher revision, and would replace an
    outside change the first was about to be refused for. A save not answered in 20 s counts as not saved (saveOnce). */
-function saveNow() { return inSaveLine(() => saveOnce()); }
+function saveNow() {
+  const pid = runtime.projectId;
+  return inSaveLine(() => pid === runtime.projectId && saveOnce());
+}
 /** Run a write of project.json after the ones before it are answered (a job's save too). */
 function inSaveLine(fn) {
   const before = runtime.saveLine;
@@ -1734,6 +1737,7 @@ async function saveOnce(tries = 0) {
       // an external tool saved a newer revision while this change was pending: both are kept, and saved together
       runtime.saveFailed = true;
       const loaded = await syncFromServer(true, { saving: true });
+      if (pid !== runtime.projectId) return false;   // the old edit was offered for recovery, not saved
       if (loaded === true && runtime.saveTimer) {
         if (tries < 4) { clearTimeout(runtime.saveTimer); runtime.saveTimer = null; return await saveOnce(tries + 1); }
         runtime.saveFailed = true;   // still refused: what was merged isn't on disk yet
@@ -1752,15 +1756,19 @@ async function saveOnce(tries = 0) {
 /** Write a pending edit now (and wait for one in flight), e.g. before switching projects.
  *  False when that save did not land. */
 async function flushSave() {
+  const pid = runtime.projectId;
   try { await runtime.saving; } catch { }
   // and any write still in line (a job's save): each ends within SAVE_WAIT
   for (let i = 0; i < 5 && runtime.saveLine; i++) { try { await runtime.saveLine; } catch { } }
+  if (pid !== runtime.projectId) return false;
   // a pending edit, or one whose last save did not land: send it (again) now
   if (runtime.saveTimer || runtime.saveFailed) { clearTimeout(runtime.saveTimer); runtime.saveTimer = null; runtime.saving = saveNow(); }
   try { return (await runtime.saving) !== false; } catch { return false; }
 }
 async function flushSaveBeforeSwitch() {
+  const pid = runtime.projectId;
   if (await flushSave()) return true;
+  if (pid !== runtime.projectId) return false;
   toast("Your last change couldn't be saved, so the project stays open. Try again in a moment.");
   return false;
 }
@@ -1922,10 +1930,17 @@ async function syncFromServer(force, opts = {}) {
     if (!data || !Array.isArray(data.clips)) return;
     // another project was opened (the dashboard, another tab, an agent)
     const pid = res.headers.get("X-FableCut-Project");
+    if (runtime.projectId && !pid) return retrySync(force);   // never merge a document of unknown origin
     const switched = !!(pid && runtime.projectId && pid !== runtime.projectId);
-    if (!switched && (state.gesture || (!opts.now && handsOn()))) return holdSync(force);   // started while the answer was on its way, too
+    if (state.gesture || (!opts.now && handsOn())) return holdSync(force);   // started while the answer was on its way, too
     if (switched && runtime.jobHold) { runtime.pendingSync = true; return false; }   // an agent's job is rendering this project
     if (pid && pid !== runtime.projectId && cmdk.pid && cmdkOpen()) closeCmdk(false);   // its results were for the other project
+    if (switched) {
+      if (runtime.styleMenu) runtime.styleMenu.close();
+      commitField();
+      const mine = unsavedEdit();
+      if (mine) offerRecovery(runtime.projectId, mine);
+    }
     if (pid) runtime.projectId = pid;
     if (switched) {
       onProjectSwitched();
@@ -1998,6 +2013,30 @@ function retrySync(force) {
   clearTimeout(syncRetry);
   syncRetry = setTimeout(() => { if (runtime.pendingSync) syncFromServer(); }, 2000);
   return false;
+}
+/** Keep a full project snapshot available until the user explicitly dismisses it. */
+function offerRecovery(pid, doc) {
+  const dialog = document.createElement("dialog"), message = document.createElement("p");
+  const link = document.createElement("a"), close = document.createElement("button");
+  dialog.style.cssText = "margin:auto;max-width:400px;padding:20px;border:1px solid var(--border);border-radius:8px;background:var(--panel);color:var(--text);font:inherit;line-height:1.5";
+  dialog.ariaLabel = "Unsaved project changes";
+  message.style.cssText = "margin-bottom:16px;overflow-wrap:anywhere;user-select:text";
+  message.textContent = `Another project opened. Your changes to “${doc.name || pid}” (ID: ${pid}) were not saved. Download a recovery copy before closing this message.`;
+  link.download = `recovery-${pid}.json`;
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(doc, null, 2)], { type: "application/json" }));
+  link.textContent = "Download recovery JSON";
+  link.className = "btn primary";
+  close.className = "btn";
+  close.style.marginLeft = "8px";
+  close.textContent = "Discard copy";
+  link.onclick = () => { close.textContent = "Close"; };
+  close.onclick = () => dialog.close();
+  dialog.onkeydown = e => e.stopPropagation();
+  dialog.oncancel = e => e.preventDefault();
+  dialog.onclose = () => { URL.revokeObjectURL(link.href); dialog.remove(); };
+  dialog.append(message, link, close);
+  document.body.append(dialog);
+  dialog.showModal();
 }
 /** A field in the Inspector typed into but not committed (some take a value only on change): committed now, so a
  *  merge counts it as the user's edit instead of redrawing it away. */
@@ -4288,6 +4327,7 @@ function onProjectSwitched() {
     if (["pending", "failed", "cancelled"].includes(exportQueue[i].status)) exportQueue.splice(i, 1);   // Retry would render this project
   if (exportQueue.length !== queued) { renderQueue(); toast("Queued exports of the previous project were removed"); }
   if (runtime.saveTimer) { clearTimeout(runtime.saveTimer); runtime.saveTimer = null; }  // an edit of the old project
+  runtime.saving = null;
   runtime.saveFailed = false;
   runtime.undo.length = 0; runtime.redo.length = 0;
   runtime.seqUndo.clear(); runtime.seqOpen = null;

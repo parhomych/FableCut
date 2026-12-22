@@ -88,34 +88,97 @@ function synced(clips) {
   const runtime = { undo: [], redo: [], projectId: "p1", saveTimer: null, syncSeq: 0, pendingSync: false, audioBufs: new Map() };
   const state = { gesture: false, exporting: false, binTab: "project", compCtx: null };
   const toasts = [], reloads = [], hands = { on: false }, probe = { wait: Promise.resolve() };
-  let disk = null;
+  let disk = null, active = "p1";
+  const puts = [], dialogs = [], blobs = new Map();
   const env = {
-    project, runtime, state, toast: (m) => toasts.push(m), pruneSelection() {}, scheduleSave() {}, renderInspector() {},
+    project, runtime, state, toast: (m) => toasts.push(m), pruneSelection() {}, renderInspector() {},
     SeqLib: { others: () => [], activeId: () => "main", find: () => null }, seqRoot: () => project,
     reloadMediaSource(m, previousSrc) { reloads.push({ id: m.id, src: m.src, previousSrc }); }, renderBin() {}, scheduleOfflineCheck() {},
     fetchSaved: () => Promise.resolve(), fetchLibrary: () => Promise.resolve(), renderLibrary() {}, renderTemplatesTab() {},
-    loadLibraryFonts() {}, fetchEncodeProfiles() {}, onProjectSwitched() {}, setTime() {}, syncCompCrumb() {},
+    loadLibraryFonts() {}, fetchEncodeProfiles() {}, setTime() {}, syncCompCrumb() {}, cmdk: {},
+    exportQueue: [], clearSource() {}, pause() {}, proxyStatus: new Map(), setTimeout: () => 1,
     projectsOpen: () => false, pjLoad() {}, probeMissingMeta: () => probe.wait, renderProjectGrid() {},
     pj: { verOf: null, verDiff: new Map() }, pjDropDiffs() {},
     applyProject: (d) => Object.assign(project, { clips: d.clips, markers: d.markers || [], comps: d.comps || [], media: d.media || [], revision: d.revision }),
-    fetch: async () => ({ ok: true, headers: { get: () => "p1" }, json: async () => JSON.parse(JSON.stringify(disk)) }),
+    fetch: async (_, opts) => {
+      if (opts.method === "PUT") {
+        puts.push({ id: opts.headers["X-FableCut-Project"], doc: JSON.parse(opts.body) });
+        return puts.length === 1 ? { ok: false, status: 409 } : { ok: true };
+      }
+      return { ok: true, headers: { get: () => active }, json: async () => JSON.parse(JSON.stringify(disk)) };
+    },
     clearTimeout() {}, handsOn: () => hands.on, holdSync: () => { runtime.pendingSync = true; return false; }, setSelection() {}, getClip: (id) => project.clips.find((c) => c.id === id),
     projectJSON: () => JSON.parse(JSON.stringify(project)),
-    unsavedEdit: () => { const now = JSON.parse(JSON.stringify(project)), was = JSON.parse(runtime.savedDoc); was.revision = now.revision; return runtime.saveTimer || runtime.saveFailed || JSON.stringify(now) !== JSON.stringify(was) ? now : null; }, noteSaved: () => { runtime.savedDoc = JSON.stringify(project); },
-    FableCutMerge: require("../doc-merge.js"), document: { activeElement: null }, inTime: (p) => p, isTypingTarget: () => false, els: {},
+    FableCutMerge: require("../doc-merge.js"), isTypingTarget: () => false, els: {},
+    URL: { createObjectURL(blob) { const url = `blob:${blobs.size}`; blobs.set(url, blob); return url; }, revokeObjectURL(url) { blobs.delete(url); } },
+    document: { activeElement: null, body: { append() {} }, createElement(tag) {
+      return { tag, style: {}, append(...nodes) { this.nodes = nodes; }, showModal() { dialogs.push(this); }, remove() {} };
+    } },
   };
   state.selIds = new Set();
-  env.noteSaved();
+  state.connected = true;
+  Object.assign(runtime, { seqUndo: new Map(), clipEls: new Map(), mediaAux: new Map(), wavePeaks: new Map() });
   const names = Object.keys(env);
   const fns = new Function(...names, `${slice("function undoSnapshot()", "function defaultTrackFor(")}
+    ${slice("function scheduleSave()", "/** One clip as saved")}
+    ${slice("function onProjectSwitched()", "function initProjectsUi()")}
     ${slice("async function syncFromServer(", "/** Populate a media entry")}
-    return { pushUndo, undo, redo, syncFromServer };`)(...names.map((k) => env[k]));
+    noteSaved();
+    return { pushUndo, undo, redo, syncFromServer, saveNow, flushSave };`)(...names.map((k) => env[k]));
   const write = (change) => {
     disk = JSON.parse(JSON.stringify({ ...project, revision: project.revision + 1 }));
     change(disk);
   };
-  return { ...fns, project, runtime, toasts, reloads, write, hands, probe };
+  return { ...fns, project, runtime, toasts, reloads, write, hands, probe, puts, dialogs, blobs, switchTo(id) { active = id; } };
 }
+
+for (const refused of [true, false]) test(`project switch ${refused ? "after 409" : "before autosave"} offers the old edit without writing to the new project`, async () => {
+  const w = synced([clip("a", "old")]);
+  w.write(d => { d.clips[0].props.text = "new"; d.revision = 2; });
+  w.switchTo("p2");
+  w.project.clips[0].props.text = "mine";
+  if (refused) {
+    w.runtime.saving = w.saveNow();
+    w.project.clips[0].props.text = "typed while saving";
+    const queued = w.saveNow();
+    const flush = w.flushSave();
+    assert.equal(await w.runtime.saving, false);
+    assert.equal(await queued, false);
+    assert.equal(await flush, false);
+  } else {
+    w.runtime.saveTimer = 1;
+    assert.equal(await w.syncFromServer(true), true);
+  }
+  assert.equal(await w.flushSave(), true, "the new project has no failed save");
+  assert.deepEqual(w.puts.map(p => p.id), refused ? ["p1"] : []);
+  assert.deepEqual([w.runtime.projectId, text(w, "a"), w.project.revision], ["p2", "new", 2]);
+  assert.equal(w.dialogs.length, 1);
+  const [message, link] = w.dialogs[0].nodes;
+  assert.match(message.textContent, /p1/);
+  assert.match(message.textContent, /not saved/i);
+  assert.match(link.download, /p1.*\.json$/);
+  assert.equal(JSON.parse(await w.blobs.get(link.href).text()).clips[0].props.text, refused ? "typed while saving" : "mine");
+});
+
+test("clean project switch needs no recovery prompt", async () => {
+  const w = synced([clip("a", "old")]);
+  w.write(d => { d.clips[0].props.text = "new"; });
+  w.switchTo("p2");
+  assert.equal(await w.syncFromServer(true), true);
+  assert.equal(text(w, "a"), "new");
+  assert.equal(w.dialogs.length, 0);
+});
+
+test("same-project 409 retries the merged edit without a recovery prompt", async () => {
+  const w = synced([clip("a", "old")]);
+  w.write(d => { d.clips[0].name = "outside"; });
+  w.project.clips[0].props.text = "mine";
+  assert.equal(await w.saveNow(), true);
+  assert.deepEqual(w.puts.map(p => p.id), ["p1", "p1"]);
+  assert.equal(w.puts[1].doc.clips[0].name, "outside");
+  assert.equal(w.puts[1].doc.clips[0].props.text, "mine");
+  assert.equal(w.dialogs.length, 0);
+});
 
 test("syncFromServer: an agent's edit becomes an undo step of its own; undo and redo walk through it in order", async () => {
   const w = synced([clip("a", "user"), clip("b", "original")]);

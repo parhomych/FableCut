@@ -741,9 +741,8 @@ const server = http.createServer(async (req, res) => {
   if (p === "/api/project" && req.method === "GET") {
     // strip UTF-8 BOM some editors/PowerShell prepend, which breaks JSON.parse
     try {
-      const doc = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(new RegExp("^\\uFEFF"), ""));
-      // which project this is, once there are several: the editor resets undo when it changes
-      const id = projects.peekActive();
+      const id = projects.activeId();
+      const doc = projects.readDoc(id);
       res.setHeader("X-FableCut-Projects", "1");
       if (id) res.setHeader("X-FableCut-Project", id);
       sendJSON(res, 200, doc);
@@ -838,10 +837,10 @@ const server = http.createServer(async (req, res) => {
          on disk was based on a stale read (someone else — the UI or an external
          tool — saved in between). Reject it instead of clobbering their work.
          ?force=1 skips the check for deliberate overwrites. */
-      let cur = {};
-      try { cur = JSON.parse(fs.readFileSync(PROJECT_FILE, "utf8").replace(new RegExp("^\\uFEFF"), "")); } catch {}
+      const open = projects.activeId();
+      const cur = projects.readDoc(open);
       // a save the editor made for another project (it sends the id it loaded) never lands here
-      const meant = req.headers["x-fablecut-project"], open = projects.peekActive();
+      const meant = req.headers["x-fablecut-project"];
       if (meant && open && meant !== open) {
         sendJSON(res, 409, { error: "another project is open now", revision: cur.revision || 0, project: open });
         return;

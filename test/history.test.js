@@ -11,6 +11,12 @@ const { createHistory, diffDocs } = require("../history");
 const { makeDataDir, readProject, writeProject, seedProject, startServer, startMcp } = require("./helpers");
 
 const NO_WATCH = { FABLECUT_NO_FS_WATCH: "1" };
+test("an imported timeline never reuses a saved revision", (t) => {
+  const { P, H, dir } = make(t);
+  const project = readProject(dir);
+  const { id } = H.importBackup({ fablecut: "backup", project, versions: [{ v: 1, project: { ...project, revision: 8 } }] });
+  assert.ok(P.readDoc(id).revision > 8);
+});
 const make = (t, project, opts) => {
   const dir = makeDataDir(t, project);
   const P = createProjects({ dataDir: dir, projectFile: path.join(dir, "project.json"), libraryDir: path.join(dir, "library") });

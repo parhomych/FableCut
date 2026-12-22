@@ -148,9 +148,10 @@ test("REST: list, create and open; GET /api/project names the open project", asy
 
   let res = await fetch(base + "/api/project");
   assert.equal(res.headers.get("X-FableCut-Projects"), "1");
-  assert.equal(res.headers.get("X-FableCut-Project"), null, "no id before projects are used");
+  const initialId = res.headers.get("X-FableCut-Project");
 
   const list = await (await fetch(base + "/api/projects")).json();
+  assert.equal(initialId, list.active, "first GET identifies the project");
   assert.equal(list.projects.length, 1);
   assert.ok(list.templates.length >= 6);
   res = await fetch(base + "/api/project");
@@ -191,6 +192,18 @@ test("REST: list, create and open; GET /api/project names the open project", asy
   res = await post(base, { action: "fly" });
   assert.equal(res.status, 400);
   assert.match((await res.json()).error, /unknown action/);
+});
+
+test("restart rolls back a switch interrupted before index commit", (t) => {
+  const { dir, P } = make(t);
+  const active = P.activeId(), other = P.create({ name: "B", open: false }).id;
+  const projectFile = path.join(dir, "project.json");
+  fs.copyFileSync(projectFile, path.join(dir, "projects", active, "project.json"));
+  fs.writeFileSync(projectFile, JSON.stringify(P.readDoc(other)));
+  fs.writeFileSync(path.join(dir, "projects", "switch.json"), JSON.stringify({ active, pending: other }));
+  const restarted = createProjects({ dataDir: dir, projectFile, libraryDir: path.join(dir, "library") });
+  restarted.open(other);
+  assert.equal(restarted.readDoc(active).clips.length, 1);
 });
 
 test("REST: thumbnails are JPEG only", async (t) => {

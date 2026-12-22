@@ -78,10 +78,31 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
   const readMeta = (id) => { try { return readJSON(metaFile(id)); } catch { return null; } };
   const writeMeta = (id, meta) => writeJSON(metaFile(id), meta);
   const exists = (id) => validId(id) && fs.existsSync(metaFile(id));
+  const journal = path.join(DIR, "switch.json");
+  function recoverSwitch() {
+    if (!fs.existsSync(journal)) return;
+    const { active, pending, pid } = readJSON(journal);
+    // The editor and MCP can share a data directory. Don't roll back a live writer.
+    if (pid && pid !== process.pid) {
+      try { process.kill(pid, 0); throw new Error("Project switch in progress"); }
+      catch (e) { if (e.code !== "ESRCH") throw e; }
+    }
+    const current = readJSON(INDEX).active;
+    if (!exists(active) || !exists(pending) || ![active, pending].includes(current))
+      throw new Error("Cannot reconcile interrupted project switch");
+    if (current === active) {
+      const parked = readJSON(docFile(active));
+      const target = readJSON(docFile(pending));
+      writeJSON(projectFile, { ...parked, revision: Math.max(parked.revision || 0, target.revision || 0) + 2 });
+    }
+    fs.unlinkSync(journal);
+  }
+  recoverSwitch();
 
   /* The open project's id. The first call gives the existing ./project.json
      a folder of its own, so a data folder from before projects just works. */
   function activeId() {
+    recoverSwitch();
     let id = null;
     try { id = readJSON(INDEX).active; } catch { }
     if (exists(id)) return id;
@@ -148,14 +169,16 @@ function createProjects({ dataDir, projectFile, libraryDir }) {
     catch (e) { throw new Error(`project ${id} can't be read (${e.message})`); }
     writeJSON(docFile(cur), root);
     next.revision = Math.max(root.revision || 0, next.revision || 0) + 1;
+    writeJSON(journal, { active: cur, pending: id, pid: process.pid });
     try {
       writeJSON(projectFile, next);
       writeJSON(INDEX, { active: id });
     } catch (e) {
       // ./project.json and index.json must agree: put the open project back
-      try { writeJSON(projectFile, { ...root, revision: next.revision + 1 }); } catch { }
+      recoverSwitch();
       throw new Error(`switching to ${id} failed (${e.message}) — ${cur} is still open`);
     }
+    fs.unlinkSync(journal);
     const meta = readMeta(id) || { id };
     writeMeta(id, { ...meta, opened: new Date().toISOString(), archived: false });
     return { id, from: cur, project: summary(id, id) };
